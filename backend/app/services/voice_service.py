@@ -15,6 +15,7 @@ from app.schemas.schemas import (
     VoiceProcessResponse,
 )
 from app.services.catalog_matcher import CatalogMatcher
+from app.services.learning_service import lookup_active_learned_alias
 from app.services.policy_service import evaluate_order_risk
 from app.services.nlp_parser import (
     extract_brand,
@@ -950,8 +951,11 @@ class VoiceService:
             c_watt = extract_wattage(c_norm)
             c_color = extract_color_cct(c_norm)
             c_cat = extract_category(c_norm)
+            has_learned = lookup_active_learned_alias(
+                self.db, self.distributor_id, "PRODUCT", c_norm, customer_id=draft.customer_id
+            )
 
-            if not (c_brand or c_watt or c_cat or "light" in c_norm or "sku" in c_norm):
+            if not (c_brand or c_watt or c_cat or "light" in c_norm or "sku" in c_norm or has_learned):
                 continue
 
             prod, prod_cands, reason = self._resolve_single_clause(

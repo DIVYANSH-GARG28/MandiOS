@@ -4,7 +4,7 @@ import {
   Server, CheckCircle2, AlertTriangle, Upload, Download,
   Trash2, Sparkles, Lock
 } from 'lucide-react';
-import { Warehouse, User, BusinessRule } from '../types';
+import { Warehouse, User, BusinessRule, LearnedAlias } from '../types';
 import { speechManager } from '../services/speech';
 import {
   loginUser,
@@ -16,6 +16,9 @@ import {
   downloadCsvTemplate,
   fetchBusinessRules,
   updateBusinessRules,
+  fetchLearnedAliases,
+  createLearnedAlias,
+  revokeLearnedAlias,
 } from '../services/api';
 
 interface SettingsProps {
@@ -45,6 +48,11 @@ export const Settings: React.FC<SettingsProps> = ({
   const [rules, setRules] = useState<BusinessRule | null>(null);
   const [rulesStatus, setRulesStatus] = useState<string | null>(null);
   const [rulesError, setRulesError] = useState<string | null>(null);
+  const [aliases, setAliases] = useState<LearnedAlias[]>([]);
+  const [aliasPhrase, setAliasPhrase] = useState('');
+  const [aliasEntityId, setAliasEntityId] = useState('');
+  const [aliasEntityType, setAliasEntityType] = useState<'PRODUCT' | 'CUSTOMER'>('PRODUCT');
+  const [aliasError, setAliasError] = useState<string | null>(null);
 
   const speechSupported = speechManager.checkSupport();
   const isOwner = currentUser.role === 'owner';
@@ -55,12 +63,52 @@ export const Settings: React.FC<SettingsProps> = ({
       .catch(() => {});
   };
 
+  const loadAliases = () => {
+    fetchLearnedAliases()
+      .then(rows => setAliases(rows))
+      .catch(() => {});
+  };
+
   useEffect(() => {
     loadOnboardingStatus();
+    loadAliases();
     fetchBusinessRules()
       .then(r => setRules(r))
       .catch(() => {});
   }, []);
+
+  const handleCreateAlias = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAliasError(null);
+    const parsedId = Number(aliasEntityId);
+    if (!aliasPhrase.trim() || !parsedId) {
+      setAliasError('Enter both phrase and numeric target ID.');
+      return;
+    }
+    try {
+      await createLearnedAlias({
+        entity_type: aliasEntityType,
+        entity_id: parsedId,
+        phrase: aliasPhrase.trim(),
+        source: 'OWNER_CURATED',
+      });
+      setAliasPhrase('');
+      setAliasEntityId('');
+      loadAliases();
+    } catch (err: any) {
+      setAliasError(err.message || 'Failed to add alias');
+    }
+  };
+
+  const handleRevokeAlias = async (aliasId: number) => {
+    setAliasError(null);
+    try {
+      await revokeLearnedAlias(aliasId);
+      loadAliases();
+    } catch (err: any) {
+      setAliasError(err.message || 'Failed to revoke alias');
+    }
+  };
 
   const handleSaveRules = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -543,6 +591,103 @@ export const Settings: React.FC<SettingsProps> = ({
           </div>
         </form>
       )}
+
+      {/* Learned Wholesale Aliases */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h3 className="text-lg font-bold text-slate-900 flex items-center space-x-2">
+              <Sparkles className="w-5 h-5 text-emerald-600" />
+              <span>Learned Wholesale Aliases</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Tenant-scoped informal trade names verified by confirmation or owner curation. Competing targets are automatically flagged as conflicting.
+            </p>
+          </div>
+          <span className="text-xs font-bold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
+            {aliases.filter(a => a.status === 'ACTIVE').length} Active
+          </span>
+        </div>
+
+        {aliasError && (
+          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            {aliasError}
+          </div>
+        )}
+
+        <form onSubmit={handleCreateAlias} className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+          <select
+            value={aliasEntityType}
+            onChange={(e) => setAliasEntityType(e.target.value as 'PRODUCT' | 'CUSTOMER')}
+            className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900"
+          >
+            <option value="PRODUCT">Product</option>
+            <option value="CUSTOMER">Customer</option>
+          </select>
+          <input
+            type="number"
+            placeholder="Target ID"
+            value={aliasEntityId}
+            onChange={(e) => setAliasEntityId(e.target.value)}
+            className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900"
+          />
+          <input
+            type="text"
+            placeholder="Informal phrase (e.g. thanda gol 18w)"
+            value={aliasPhrase}
+            onChange={(e) => setAliasPhrase(e.target.value)}
+            className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900"
+          />
+          <button
+            type="submit"
+            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold"
+          >
+            Add Verified Alias
+          </button>
+        </form>
+
+        {aliases.length > 0 ? (
+          <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden">
+            {aliases.slice(0, 12).map((alias) => (
+              <div key={alias.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs bg-white">
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-800 truncate">
+                    &ldquo;{alias.phrase_normalized}&rdquo; &rarr; {alias.entity_type} #{alias.entity_id}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {alias.source} &bull; {alias.confidence_count} confirmation(s)
+                    {alias.conflict_note ? ` • ${alias.conflict_note}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center space-x-2 shrink-0">
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                      alias.status === 'ACTIVE'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : alias.status === 'CONFLICTING'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {alias.status}
+                  </span>
+                  {isOwner && alias.status !== 'REVOKED' && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeAlias(alias.id)}
+                      className="px-2 py-1 text-[11px] font-bold text-red-700 bg-red-50 hover:bg-red-100 rounded"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400">No learned aliases recorded yet.</p>
+        )}
+      </div>
     </div>
   );
 };

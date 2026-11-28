@@ -5,12 +5,17 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import require_roles
-from app.models.models import IntakeEvent, User
+from app.core.security import require_roles, verify_pin
+from app.models.models import ApprovalRequest, IntakeEvent, User
 from app.services.intake_service import (
     DuplicateIntakeError,
     IntakeService,
     verify_whatsapp_signature,
+)
+from app.services.whatsapp_outbound_service import (
+    ActionTokenError,
+    build_approval_whatsapp_notification,
+    consume_whatsapp_action_token,
 )
 
 router = APIRouter(prefix="/intake", tags=["intake"])
@@ -215,3 +220,61 @@ async def receive_whatsapp_webhook(
                     ingested.append({"external_message_id": msg_id, "duplicate": True})
 
     return {"accepted": True, "processed": ingested}
+
+
+class ExecuteWhatsAppActionRequest(BaseModel):
+    token: str
+    decision: str = "APPROVE"  # APPROVE or REJECT
+    owner_pin: Optional[str] = None
+    notes: Optional[str] = None
+
+
+@router.post("/whatsapp/send-approval/{approval_id}")
+def send_whatsapp_approval_notification(
+    approval_id: int,
+    current_user: User = Depends(require_roles("operator", "owner")),
+    db: Session = Depends(get_db),
+):
+    appr = (
+        db.query(ApprovalRequest)
+        .filter(
+            ApprovalRequest.id == approval_id,
+            ApprovalRequest.distributor_id == current_user.distributor_id,
+        )
+        .first()
+    )
+    if not appr:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    return build_approval_whatsapp_notification(db, appr, current_user.id)
+
+
+@router.post("/whatsapp/execute-action")
+def execute_whatsapp_signed_action(
+    req: ExecuteWhatsAppActionRequest,
+    owner: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
+    if not req.owner_pin or not verify_pin(req.owner_pin, owner.pin_hash):
+        raise HTTPException(status_code=401, detail="Valid Owner PIN required to execute WhatsApp approval action.")
+
+    try:
+        payload = consume_whatsapp_action_token(db, req.token, expected_action_type="APPROVAL_ACTION")
+    except ActionTokenError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+
+    if int(payload.get("did", 0)) != owner.distributor_id:
+        raise HTTPException(status_code=403, detail="Cross-distributor action token rejected.")
+
+    from app.api.endpoints.approvals import process_approval_action
+    from app.schemas.schemas import ApprovalActionRequest
+
+    return process_approval_action(
+        ApprovalActionRequest(
+            approval_id=int(payload["tid"]),
+            action=req.decision,
+            owner_pin=req.owner_pin,
+            notes=req.notes or "Approved via signed WhatsApp action token",
+        ),
+        owner=owner,
+        db=db,
+    )

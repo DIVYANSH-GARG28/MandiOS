@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from rapidfuzz import fuzz
 
 from app.models.models import Customer, Order, OrderItem, Product, Warehouse
+from app.services.learning_service import lookup_active_learned_alias
 
 
 class CatalogMatcher:
@@ -145,6 +146,20 @@ class CatalogMatcher:
                 exact_sku = base_query.filter(Product.sku == clean_tok).first()
                 if exact_sku:
                     return exact_sku, [], "EXACT_MATCH"
+
+        # Tenant-scoped verified learned alias match (context-customer scoped wins; ignores REVOKED/CONFLICTING)
+        if not (brand_hint and wattage_hint and color_hint):
+            learned_pid = lookup_active_learned_alias(
+                self.db,
+                self.distributor_id,
+                "PRODUCT",
+                query_text.lower(),
+                customer_id=customer_id,
+            )
+            if learned_pid:
+                learned_prod = base_query.filter(Product.id == learned_pid).first()
+                if learned_prod:
+                    return learned_prod, [], "LEARNED_ALIAS_MATCH"
 
         query = base_query
 

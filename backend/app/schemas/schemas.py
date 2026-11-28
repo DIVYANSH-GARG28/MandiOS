@@ -144,6 +144,13 @@ class OrderDraft(BaseModel):
     expires_at: Optional[datetime] = None
 
 
+class LearnedAliasSpec(BaseModel):
+    entity_type: str = "PRODUCT"
+    entity_id: int
+    phrase: str
+    context_customer_id: Optional[int] = None
+
+
 class OrderCreate(BaseModel):
     customer_id: int
     warehouse_id: int
@@ -151,6 +158,7 @@ class OrderCreate(BaseModel):
     voice_transcript: Optional[str] = None
     idempotency_key: Optional[str] = None
     draft_id: Optional[str] = None
+    learned_aliases: Optional[List[LearnedAliasSpec]] = None
 
 class OrderRead(BaseModel):
     id: int

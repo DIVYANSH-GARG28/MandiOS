@@ -7,11 +7,13 @@ from app.core.database import get_db
 from app.core.security import require_roles
 from app.models.models import Customer, OrderDraftRecord, Product, User, Warehouse
 from app.schemas.schemas import (
+    LearnedAliasSpec,
     OrderDraft,
     OrderRead,
     VoiceProcessRequest,
     VoiceProcessResponse,
 )
+from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
 from app.services.speech_service import transcribe_uploaded_audio
 from app.services.voice_service import DraftConflictError, DraftNotFoundError, VoiceService
@@ -38,6 +40,7 @@ class DraftConfirmRequest(BaseModel):
     idempotency_key: Optional[str] = None
     expected_version: Optional[int] = None
     voice_transcript: Optional[str] = None
+    learned_aliases: Optional[list[LearnedAliasSpec]] = None
 
 
 @router.post("/transcribe")
@@ -404,4 +407,19 @@ def confirm_persistent_draft(
     rec.converted_order_id = order.id
     rec.version += 1
     db.commit()
+    if req.learned_aliases:
+        for spec in req.learned_aliases:
+            try:
+                record_verified_alias(
+                    db,
+                    distributor_id=dist_id,
+                    entity_type=spec.entity_type,
+                    entity_id=spec.entity_id,
+                    raw_phrase=spec.phrase,
+                    user_id=current_user.id,
+                    source="CONFIRMED_ORDER",
+                    context_customer_id=spec.context_customer_id,
+                )
+            except ValueError:
+                pass
     return _serialize_order(order)

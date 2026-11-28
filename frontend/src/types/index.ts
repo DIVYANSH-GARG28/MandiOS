@@ -282,3 +282,18 @@ export interface DashboardStats {
     timestamp: string;
   }>;
 }
+
+export interface LearnedAlias {
+  id: number;
+  distributor_id: number;
+  entity_type: 'PRODUCT' | 'CUSTOMER';
+  entity_id: number;
+  phrase_normalized: string;
+  context_customer_id?: number | null;
+  source: string;
+  confidence_count: number;
+  status: 'ACTIVE' | 'CONFLICTING' | 'REVOKED';
+  conflict_note?: string | null;
+  created_at?: string | null;
+  revoked_at?: string | null;
+}

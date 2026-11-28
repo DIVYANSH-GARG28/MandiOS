@@ -555,3 +555,37 @@ export async function downloadCsvTemplate(filename: string): Promise<void> {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+export async function fetchLearnedAliases(status?: string): Promise<import('../types').LearnedAlias[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await apiFetch(`/learning/aliases${qs}`);
+  if (!res.ok) throw new Error('Failed to fetch learned aliases');
+  return res.json();
+}
+
+export async function createLearnedAlias(payload: {
+  entity_type: 'PRODUCT' | 'CUSTOMER';
+  entity_id: number;
+  phrase: string;
+  context_customer_id?: number | null;
+  source?: string;
+}): Promise<import('../types').LearnedAlias> {
+  const res = await apiFetch('/learning/aliases', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to create alias' }));
+    throw new Error(err.detail || 'Failed to create alias');
+  }
+  return res.json();
+}
+
+export async function revokeLearnedAlias(aliasId: number): Promise<void> {
+  const res = await apiFetch(`/learning/aliases/${aliasId}/revoke`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to revoke alias' }));
+    throw new Error(err.detail || 'Failed to revoke alias');
+  }
+}

@@ -328,3 +328,43 @@ class BusinessRule(Base):
     max_stock_age_hours = Column(Integer, default=168, nullable=False)
     updated_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class LearnedAlias(Base):
+    __tablename__ = "learned_aliases"
+    __table_args__ = (
+        UniqueConstraint(
+            "distributor_id",
+            "entity_type",
+            "phrase_normalized",
+            "context_customer_id",
+            "entity_id",
+            name="uq_learned_alias_binding",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    entity_type = Column(String(20), nullable=False, index=True)  # PRODUCT or CUSTOMER
+    entity_id = Column(Integer, nullable=False, index=True)
+    phrase_normalized = Column(String(180), nullable=False, index=True)
+    context_customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True, index=True)
+    source = Column(String(40), nullable=False)
+    confidence_count = Column(Integer, default=1, nullable=False)
+    status = Column(String(20), default="ACTIVE", index=True, nullable=False)  # ACTIVE, CONFLICTING, REVOKED
+    conflict_note = Column(Text, nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    revoked_at = Column(DateTime, nullable=True)
+
+
+class WhatsAppActionToken(Base):
+    __tablename__ = "whatsapp_action_tokens"
+
+    jti = Column(String(64), primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    action_type = Column(String(30), nullable=False)
+    target_id = Column(String(64), nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=utcnow)

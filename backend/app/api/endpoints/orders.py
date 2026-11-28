@@ -6,6 +6,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
 from app.models.models import Order, OrderDraftRecord, AuditLog, User
 from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
+from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -136,6 +137,21 @@ def create_order(
                 rec.converted_order_id = order.id
                 rec.version += 1
                 db.commit()
+        if payload.learned_aliases:
+            for spec in payload.learned_aliases:
+                try:
+                    record_verified_alias(
+                        db,
+                        distributor_id=current_user.distributor_id,
+                        entity_type=spec.entity_type,
+                        entity_id=spec.entity_id,
+                        raw_phrase=spec.phrase,
+                        user_id=current_user.id,
+                        source="CONFIRMED_ORDER",
+                        context_customer_id=spec.context_customer_id,
+                    )
+                except ValueError:
+                    pass
         return _serialize_order(order)
     except (IdempotencyConflictError, ConcurrencyConflictError) as e:
         raise HTTPException(status_code=409, detail=str(e))
