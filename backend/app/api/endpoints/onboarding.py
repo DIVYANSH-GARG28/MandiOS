@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
-from app.models.models import Product, Customer, Warehouse, Inventory, User, Order, OrderItem, ApprovalRequest, TallyQueue, AuditLog
+from app.models.models import Product, Customer, Warehouse, Inventory, User, Order, OrderItem, OrderDraftRecord, ApprovalRequest, TallyQueue, AuditLog
 from app.seed_data import seed_database
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
@@ -306,6 +306,7 @@ def reset_database_to_empty(owner: User = Depends(require_roles("owner")), db: S
     did = owner.distributor_id
     # Safely clear transactional/catalog data for this tenant while preserving AuditLog & users
     order_ids_sq = db.query(Order.id).filter(Order.distributor_id == did)
+    db.query(OrderDraftRecord).filter(OrderDraftRecord.distributor_id == did).delete(synchronize_session=False)
     db.query(OrderItem).filter(OrderItem.order_id.in_(order_ids_sq)).delete(synchronize_session=False)
     db.query(TallyQueue).filter(TallyQueue.distributor_id == did).delete(synchronize_session=False)
     db.query(ApprovalRequest).filter(ApprovalRequest.distributor_id == did).delete(synchronize_session=False)

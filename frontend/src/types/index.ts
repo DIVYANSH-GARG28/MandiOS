@@ -83,6 +83,8 @@ export interface OrderDraftItem {
 }
 
 export interface OrderDraft {
+  draft_id?: string;
+  version?: number;
   customer_id?: number;
   customer_name?: string;
   warehouse_id?: number;
@@ -93,6 +95,7 @@ export interface OrderDraft {
   gst_amount: number;
   total_amount: number;
   status: string;
+  expires_at?: string;
 }
 
 export interface ClarificationOption {
@@ -101,6 +104,7 @@ export interface ClarificationOption {
   value: any;
   detail?: string;
   confidence: number;
+  item_index?: number;
 }
 
 export interface StockValidationDetail {
@@ -141,6 +145,7 @@ export interface VoiceProcessResponse {
   draft: OrderDraft;
   clarifications: ClarificationOption[];
   stock_validation?: StockValidationDetail;
+  item_validations?: StockValidationDetail[];
   credit_validation?: CreditValidationDetail;
   validation_passed: boolean;
   validation_messages: string[];

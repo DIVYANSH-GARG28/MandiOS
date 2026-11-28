@@ -100,6 +100,8 @@ export async function processVoiceInput(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text,
+      draft_id: existingDraft?.draft_id,
+      expected_version: existingDraft?.draft_id ? existingDraft.version : undefined,
       existing_draft: existingDraft,
       selected_warehouse_id: selectedWarehouseId,
     })
@@ -114,18 +116,74 @@ export async function processVoiceInput(
 export async function applyClarification(
   field: string,
   value: unknown,
-  draft: OrderDraft
+  draft: OrderDraft,
+  itemIndex?: number
 ): Promise<VoiceProcessResponse> {
   const res = await apiFetch('/voice/apply-clarification', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ field, value, draft })
+    body: JSON.stringify({
+      field,
+      value,
+      draft,
+      item_index: itemIndex,
+      expected_version: draft.draft_id ? draft.version : undefined,
+    })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to apply clarification' }));
     throw new Error(err.detail || 'Failed to apply clarification');
   }
   return res.json();
+}
+
+export async function fetchCurrentDraft(): Promise<VoiceProcessResponse | null> {
+  const res = await apiFetch('/voice/drafts/current');
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export async function patchDraftItem(
+  draftId: string,
+  lineIndex: number,
+  quantity: number,
+  packUnits: string = 'PCS',
+  expectedVersion?: number
+): Promise<VoiceProcessResponse> {
+  const res = await apiFetch(`/voice/drafts/${draftId}/items/${lineIndex}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      quantity,
+      pack_units: packUnits,
+      expected_version: expectedVersion,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to update draft item' }));
+    throw new Error(err.detail || 'Failed to update draft item');
+  }
+  return res.json();
+}
+
+export async function deleteDraftItem(
+  draftId: string,
+  lineIndex: number,
+  expectedVersion?: number
+): Promise<VoiceProcessResponse> {
+  const q = expectedVersion !== undefined ? `?expected_version=${expectedVersion}` : '';
+  const res = await apiFetch(`/voice/drafts/${draftId}/items/${lineIndex}${q}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to remove draft item' }));
+    throw new Error(err.detail || 'Failed to remove draft item');
+  }
+  return res.json();
+}
+
+export async function cancelServerDraft(draftId: string): Promise<void> {
+  await apiFetch(`/voice/drafts/${draftId}`, { method: 'DELETE' });
 }
 
 export async function fetchOrders(status?: string, customerId?: number, warehouseId?: number): Promise<Order[]> {

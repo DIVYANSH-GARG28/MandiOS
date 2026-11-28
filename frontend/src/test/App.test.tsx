@@ -53,6 +53,7 @@ describe('MandiFlow OS — Auth, 8-Screen Architecture & Confirmation Safety', (
       if (url.includes('/approvals')) return new Response(JSON.stringify([]), { status: 200 });
       if (url.includes('/tally/queue')) return new Response(JSON.stringify([]), { status: 200 });
       if (url.includes('/dashboard/stats')) return new Response(JSON.stringify(mockStats), { status: 200 });
+      if (url.includes('/voice/drafts/current')) return new Response('null', { status: 200 });
       if (url.includes('/voice/process')) {
         const body = JSON.parse(String(init?.body || '{}'));
         if (String(body.text).toLowerCase().includes('confirm')) {
@@ -170,5 +171,115 @@ describe('MandiFlow OS — Auth, 8-Screen Architecture & Confirmation Safety', (
       ([u, init]) => String(u).includes('/api/v1/orders') && init?.method === 'POST'
     );
     expect(orderPosts).toHaveLength(0);
+  });
+
+  it('supports multi-item persistent draft recovery, per-line qty adjustment, and line removal', async () => {
+    let itemsState = [
+      {
+        product_id: 1,
+        sku: 'PHIL-18W-CW-PNL',
+        brand: 'Philips',
+        wattage: 18,
+        color_cct: 'Cool White',
+        quantity: 10,
+        pack_units: 'PCS',
+        unit_price: 240,
+        total_price: 2400,
+        gst_amount: 432,
+        resolved: true,
+      },
+      {
+        product_id: 2,
+        sku: 'HAVL-36W-CW-BAT',
+        brand: 'Havells',
+        wattage: 36,
+        color_cct: 'Cool White',
+        quantity: 20,
+        pack_units: 'PCS',
+        unit_price: 290,
+        total_price: 5800,
+        gst_amount: 1044,
+        resolved: true,
+      },
+    ];
+    const buildResp = (step = 'VALIDATED') => ({
+      step,
+      speech_response: 'Draft ready hai.',
+      transcript: '',
+      normalized_text: '',
+      intent: 'CREATE_ORDER',
+      draft: {
+        draft_id: 'draft-multi-1',
+        version: 1,
+        customer_id: 1,
+        customer_name: 'Sharma Traders',
+        warehouse_id: 1,
+        warehouse_name: 'Bawana Industrial Godown',
+        warehouse_code: 'BAWANA',
+        items: itemsState,
+        subtotal: itemsState.reduce((acc, it) => acc + it.total_price, 0),
+        gst_amount: itemsState.reduce((acc, it) => acc + it.gst_amount, 0),
+        total_amount: itemsState.reduce((acc, it) => acc + it.total_price + it.gst_amount, 0),
+        status: 'VALIDATED',
+      },
+      clarifications: [],
+      validation_passed: true,
+      validation_messages: ['Stock verified'],
+      can_confirm: true,
+      requires_approval: false,
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/auth/users')) return new Response(JSON.stringify(mockUsers), { status: 200 });
+      if (url.includes('/auth/login')) {
+        return new Response(JSON.stringify({ success: true, token: 'tok-op', user: mockUsers[0] }), { status: 200 });
+      }
+      if (url.includes('/auth/verify')) {
+        return new Response(JSON.stringify({ valid: true, user: mockUsers[0] }), { status: 200 });
+      }
+      if (url.includes('/settings/warehouses')) return new Response(JSON.stringify(mockWarehouses), { status: 200 });
+      if (url.includes('/settings/users')) return new Response(JSON.stringify(mockUsers), { status: 200 });
+      if (url.includes('/dashboard/stats')) return new Response(JSON.stringify(mockStats), { status: 200 });
+      if (url.includes('/voice/drafts/current')) return new Response(JSON.stringify(buildResp()), { status: 200 });
+      if (url.includes('/voice/drafts/draft-multi-1/items/0') && init?.method === 'PATCH') {
+        itemsState = [
+          { ...itemsState[0], quantity: 15, total_price: 3600, gst_amount: 648 },
+          itemsState[1],
+        ];
+        return new Response(JSON.stringify(buildResp()), { status: 200 });
+      }
+      if (url.includes('/voice/drafts/draft-multi-1/items/1') && init?.method === 'DELETE') {
+        itemsState = [itemsState[0]];
+        return new Response(JSON.stringify(buildResp()), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText('MandiFlow OS Sign In')).toBeInTheDocument());
+    await user.type(screen.getByLabelText(/Security PIN/i), 'testpin');
+    await user.click(screen.getByRole('button', { name: /Authenticate & Continue/i }));
+    await waitFor(() => expect(screen.getByText('MandiFlow OS Terminal')).toBeInTheDocument());
+
+    await user.click(screen.getAllByRole('button', { name: /Naya Order/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByText('PHIL-18W-CW-PNL')).toBeInTheDocument();
+      expect(screen.getByText('HAVL-36W-CW-BAT')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Increase quantity line 1' }));
+    await waitFor(() => {
+      expect(screen.getByText('15 PCS')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Remove line 2' }));
+    await waitFor(() => {
+      expect(screen.queryByText('HAVL-36W-CW-BAT')).not.toBeInTheDocument();
+      expect(screen.getByText('PHIL-18W-CW-PNL')).toBeInTheDocument();
+    });
   });
 });

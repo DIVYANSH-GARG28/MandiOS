@@ -261,3 +261,21 @@ class AuditLog(Base):
     timestamp = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="audit_logs")
+
+
+class OrderDraftRecord(Base):
+    __tablename__ = "order_drafts"
+
+    id = Column(String(36), primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True)
+    warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=True)
+    status = Column(String(30), default="DRAFT", index=True, nullable=False)
+    version = Column(Integer, default=1, nullable=False)
+    payload_json = Column(Text, nullable=False)
+    last_transcript = Column(Text, nullable=True)
+    converted_order_id = Column(Integer, ForeignKey("orders.id"), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

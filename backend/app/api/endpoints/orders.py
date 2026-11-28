@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
-from app.models.models import Order, AuditLog, User
+from app.models.models import Order, OrderDraftRecord, AuditLog, User
 from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
 
@@ -121,6 +121,21 @@ def create_order(
             voice_transcript=payload.voice_transcript,
             idempotency_key=payload.idempotency_key
         )
+        if payload.draft_id:
+            rec = (
+                db.query(OrderDraftRecord)
+                .filter(
+                    OrderDraftRecord.id == payload.draft_id,
+                    OrderDraftRecord.distributor_id == current_user.distributor_id,
+                    OrderDraftRecord.user_id == current_user.id,
+                )
+                .first()
+            )
+            if rec:
+                rec.status = "CONVERTED"
+                rec.converted_order_id = order.id
+                rec.version += 1
+                db.commit()
         return _serialize_order(order)
     except (IdempotencyConflictError, ConcurrencyConflictError) as e:
         raise HTTPException(status_code=409, detail=str(e))

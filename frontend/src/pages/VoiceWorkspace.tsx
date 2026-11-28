@@ -8,7 +8,15 @@ import {
   User as UserType, Warehouse, OrderDraft, ClarificationOption,
   StockValidationDetail, CreditValidationDetail, VoiceProcessResponse, Order
 } from '../types';
-import { processVoiceInput, applyClarification, createOrder } from '../services/api';
+import {
+  processVoiceInput,
+  applyClarification,
+  createOrder,
+  fetchCurrentDraft,
+  patchDraftItem,
+  deleteDraftItem,
+  cancelServerDraft,
+} from '../services/api';
 import { speechManager } from '../services/speech';
 
 interface VoiceWorkspaceProps {
@@ -241,6 +249,30 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     };
   }, []);
 
+  // Recover persistent server draft on mount if user doesn't already have an active draft loaded
+  useEffect(() => {
+    let active = true;
+    fetchCurrentDraft()
+      .then((res) => {
+        if (!active || !res || !res.draft) return;
+        if (res.draft.customer_id || (res.draft.items && res.draft.items.length > 0)) {
+          setDraft(res.draft);
+          setVoiceStep(res.step);
+          setSpeechFeedback(res.speech_response);
+          setClarifications(res.clarifications || []);
+          setStockValidation(res.stock_validation || null);
+          setCreditValidation(res.credit_validation || null);
+          setValidationPassed(res.validation_passed);
+          setRequiresApproval(res.requires_approval);
+          setCanConfirm(res.can_confirm);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Handle initial prefilled query from Inventory "Order Banao" button
   useEffect(() => {
     if (initialProductQuery) {
@@ -276,12 +308,39 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
       const response = await applyClarification(
         option.field,
         option.value,
-        draft
+        draft,
+        option.item_index
       );
       applyServerResponse(response, `Selected: ${option.label}`);
     } catch (err: any) {
       setVoiceStep('FAILED');
       setVoiceError(err.message || 'Failed to apply clarification');
+    }
+  };
+
+  const handleUpdateDraftItemQty = async (idx: number, nextQty: number) => {
+    if (!draft.draft_id || nextQty <= 0) return;
+    try {
+      setVoiceError(null);
+      const response = await patchDraftItem(draft.draft_id, idx, nextQty, 'PCS', draft.version);
+      applyServerResponse(response);
+    } catch (err: any) {
+      setVoiceError(err.message || 'Failed to update line item');
+    }
+  };
+
+  const handleRemoveDraftItem = async (idx: number) => {
+    if (!draft.draft_id) {
+      const nextItems = draft.items.filter((_, i) => i !== idx);
+      setDraft({ ...draft, items: nextItems });
+      return;
+    }
+    try {
+      setVoiceError(null);
+      const response = await deleteDraftItem(draft.draft_id, idx, draft.version);
+      applyServerResponse(response);
+    } catch (err: any) {
+      setVoiceError(err.message || 'Failed to remove line item');
     }
   };
 
@@ -311,7 +370,8 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
           notes: it.notes
         })),
         voice_transcript: history.map(h => `${h.sender}: ${h.text}`).join(' | '),
-        idempotency_key: idempotencyKey
+        idempotency_key: idempotencyKey,
+        draft_id: draft.draft_id,
       };
 
       const created = await createOrder(orderPayload);
@@ -344,6 +404,9 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   };
 
   const handleResetDraft = () => {
+    if (draft.draft_id) {
+      cancelServerDraft(draft.draft_id).catch(() => {});
+    }
     setDraft(buildEmptyDraft(selectedWarehouse));
     setIdempotencyKey(`VOICE-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setClarifications([]);
@@ -733,8 +796,39 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                       </div>
                       <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100 text-slate-600">
                         <span>Quantity: <strong>{it.quantity} PCS</strong> {it.cartons ? `(${it.cartons} Cartons)` : ''}</span>
-                        {it.notes && <span className="text-slate-400 italic text-[11px]">{it.notes}</span>}
+                        <div className="flex items-center space-x-1.5">
+                          {draft.draft_id && it.resolved && (
+                            <>
+                              <button
+                                type="button"
+                                aria-label={`Decrease quantity line ${idx + 1}`}
+                                onClick={() => handleUpdateDraftItemQty(idx, Math.max(1, it.quantity - 5))}
+                                className="px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 font-bold text-[11px]"
+                              >
+                                -5
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Increase quantity line ${idx + 1}`}
+                                onClick={() => handleUpdateDraftItemQty(idx, it.quantity + 5)}
+                                className="px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-slate-100 font-bold text-[11px]"
+                              >
+                                +5
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`Remove line ${idx + 1}`}
+                            onClick={() => handleRemoveDraftItem(idx)}
+                            className="p-1 text-red-500 hover:bg-red-50 rounded"
+                            title="Remove item"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
+                      {it.notes && <div className="text-slate-400 italic text-[11px]">{it.notes}</div>}
                     </div>
                   ))
                 ) : (

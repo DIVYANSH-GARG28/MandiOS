@@ -1,8 +1,10 @@
 import re
-from typing import Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+QuantityValue = Union[int, float]
 
 # Indian / Hindi numbering mappings (including colloquial Delhi NCR / Western UP / Haryanvi phonetic forms)
-HINDI_NUMBER_WORDS = {
+HINDI_NUMBER_WORDS: Dict[str, QuantityValue] = {
     "ek": 1, "ik": 1, "one": 1,
     "do": 2, "two": 2,
     "teen": 3, "tin": 3, "three": 3,
@@ -45,7 +47,18 @@ HINDI_NUMBER_WORDS = {
     "chaar sau": 400,
     "paanch sau": 500, "panch sau": 500, "five hundred": 500,
     "hazaar": 1000, "hazar": 1000, "thousand": 1000,
-    "ek hazaar": 1000, "do hazaar": 2000, "paanch hazaar": 5000
+    "ek hazaar": 1000, "do hazaar": 2000, "paanch hazaar": 5000,
+    # Fractional Hindi quantities (e.g. dhai carton = 2.5 cartons, dedh carton = 1.5 cartons)
+    "adha": 0.5, "aadha": 0.5, "half": 0.5,
+    "sawa": 1.25,
+    "dedh": 1.5, "dhedh": 1.5, "sadhe ek": 1.5,
+    "paune do": 1.75,
+    "sawa do": 2.25,
+    "dhai": 2.5, "sadhe do": 2.5,
+    "paune teen": 2.75,
+    "sadhe teen": 3.5,
+    "sadhe chaar": 4.5,
+    "sadhe paanch": 5.5,
 }
 
 UNIT_KEYWORDS = {
@@ -60,18 +73,34 @@ UNIT_KEYWORDS = {
     "peti": "CARTON",
     "dabba": "CARTON",
     "box": "CARTON",
-    "boxes": "CARTON"
+    "boxes": "CARTON",
 }
 
 KNOWN_BRANDS = ["Philips", "Havells", "Syska", "Crompton", "Wipro", "Orient", "Polycab", "Halonix"]
 KNOWN_CATEGORIES = ["Panel Light", "Batten Light", "COB Downlight", "Flood Light", "Street Light", "Strip Light", "Chandelier"]
 
+CATEGORY_ALIASES = {
+    "panel": "Panel",
+    "batten": "Batten",
+    "patti": "Batten",
+    "tubelight": "Batten",
+    "cob": "COB",
+    "downlight": "COB",
+    "flood": "Flood",
+    "street": "Street",
+    "strip": "Strip",
+    "chandelier": "Chandelier",
+}
+
 
 def normalize_text(text: str) -> str:
-    """Clean and normalize transcript for Indian speech / accents."""
+    """Clean and normalize transcript for Indian speech / accents without breaking decimals."""
     t = text.lower().strip()
-    t = re.sub(r"[,\.!?]", " ", t)
-    t = re.sub(r"\s+", " ", t)
+    # Preserve decimal points in numbers like 2.5; strip punctuation elsewhere
+    t = re.sub(r"(?<!\d)\.(?!\d)|(?<=\d)\.(?!\d)|(?<!\d)\.(?=\d)", " ", t)
+    t = re.sub(r"[!?]", " ", t)
+    t = re.sub(r",", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
     return t
 
 
@@ -81,14 +110,105 @@ def extract_order_number(text: str) -> Optional[str]:
     return m.group(0) if m else None
 
 
+def _has_product_cue(norm_fragment: str) -> bool:
+    if extract_brand(norm_fragment) or extract_category(norm_fragment) or extract_wattage(norm_fragment):
+        return True
+    if any(k in norm_fragment for k in ["light", "lights", "bulb", "lamp", "sku"]):
+        return True
+    return False
+
+
+def _is_non_item_action_clause(norm_fragment: str) -> bool:
+    action_only_markers = [
+        "credit check", "stock dekho", "godown mein stock", "order banao", "ka order",
+        "ke liye", "bawana godown", "bhagirath", "noida",
+    ]
+    if _has_product_cue(norm_fragment):
+        return False
+    qty, _, _ = parse_quantity_and_unit(norm_fragment)
+    if qty is not None:
+        return False
+    return any(m in norm_fragment for m in action_only_markers) or len(norm_fragment.split()) <= 3
+
+
+def split_order_clauses(text: str) -> List[str]:
+    """
+    Split multi-item transcripts separated by newlines, commas, or Hinglish connectors
+    ('aur', 'plus', 'tatha', 'saath mein', '&') while preserving corrections ('50 nahi, 15')
+    and filtering out trailing non-item action clauses ('aur Bawana godown mein stock dekho').
+    """
+    # Keep "X nahi, Y" intact before comma splitting
+    raw_lines = [ln.strip() for ln in re.split(r"[\r\n;]+", text.strip()) if ln.strip()]
+    if not raw_lines:
+        return []
+
+    candidate_chunks: List[str] = []
+    for ln in raw_lines:
+        # Mask "nahi," so corrections stay together
+        protected = re.sub(r"\bnahi\s*,", " nahi ", ln, flags=re.IGNORECASE)
+        comma_parts = [p.strip() for p in re.split(r",", protected) if p.strip()]
+        for part in comma_parts:
+            # Split by Hinglish item joiners only if both/either side suggests multiple items
+            aur_parts = re.split(r"\s+(?:aur|plus|tatha|saath\s+mein|&)\s+", part, flags=re.IGNORECASE)
+            if len(aur_parts) > 1:
+                # Recombine if two color words were split ("warm white aur cool white")
+                merged: List[str] = []
+                for sub in aur_parts:
+                    sub_clean = sub.strip()
+                    if not sub_clean:
+                        continue
+                    norm_sub = normalize_text(sub_clean)
+                    if _is_non_item_action_clause(norm_sub):
+                        continue
+                    merged.append(sub_clean)
+                candidate_chunks.extend(merged if merged else [part])
+            else:
+                candidate_chunks.append(part)
+
+    item_clauses = [c for c in candidate_chunks if _has_product_cue(normalize_text(c))]
+    return item_clauses if item_clauses else [text.strip()]
+
+
+def extract_item_target_hints(text: str) -> Dict[str, Any]:
+    """Identify which existing line item a correction or removal targets."""
+    norm = normalize_text(text)
+    index_hint: Optional[int] = None
+
+    if re.search(r"\b(?:first|1st|pehla|pehli|line\s*1|item\s*1)\b", norm):
+        index_hint = 0
+    elif re.search(r"\b(?:second|2nd|doosra|dusra|doosri|line\s*2|item\s*2)\b", norm):
+        index_hint = 1
+    elif re.search(r"\b(?:third|3rd|teesra|tisra|line\s*3|item\s*3)\b", norm):
+        index_hint = 2
+    elif re.search(r"\b(?:last|aakhiri|akhiri)\b", norm):
+        index_hint = -1
+
+    return {
+        "index_hint": index_hint,
+        "brand": extract_brand(norm),
+        "category": extract_category(norm),
+        "wattage": extract_wattage(norm),
+        "color": extract_color_cct(norm),
+    }
+
+
 def extract_intent(text: str) -> str:
     """Determine operational intent from user speech."""
     norm = normalize_text(text)
 
-    if any(k in norm for k in ["cancel", "cancel karo", "hatao", "rehne do", "order cancel"]):
+    if any(k in norm for k in ["order cancel", "cancel order", "cancel karo", "rehne do", "poora cancel"]):
         return "CANCEL"
 
-    if re.search(r"\b(\d+|[a-z]+)\s+nahi\b|\bchange\s+karo\b|\bgalat\s+ho\s+gaya\b|\bwrong\s+quantity\b", norm):
+    if any(k in norm for k in ["hatao", "remove", "nikalo", "delete"]):
+        hints = extract_item_target_hints(norm)
+        if hints["index_hint"] is not None or hints["brand"] or hints["category"] or "item" in norm or "line" in norm:
+            return "REMOVE_ITEM"
+        return "CANCEL"
+
+    if any(k in norm for k in ["ki jagah", "ke jagah", "instead of", "replace"]):
+        return "REPLACE_ITEM"
+
+    if re.search(r"\b(\d+(?:\.\d+)?|[a-z]+)\s+nahi\b|\bchange\s+karo\b|\bgalat\s+ho\s+gaya\b|\bwrong\s+quantity\b|\bkar\s+do\b", norm):
         return "CORRECTION"
 
     if any(k in norm for k in ["confirm", "haan confirm karo", "confirm order", "ha confirm", "theek hai confirm"]):
@@ -103,6 +223,9 @@ def extract_intent(text: str) -> str:
     if extract_order_number(text) or any(k in norm for k in ["order status", "sync hua", "kaha tak pahucha", "order number", "order ka status", "status batao"]):
         return "STATUS_CHECK"
 
+    if any(k in norm for k in ["bhi add", "add karo", "ek aur", "aur add", "jodo", "add more"]) or norm.startswith("add "):
+        return "ADD_ITEM"
+
     return "CREATE_ORDER"
 
 
@@ -114,51 +237,59 @@ def _detect_unit(norm: str, explicit_unit: Optional[str] = None) -> str:
     return "PCS"
 
 
-def parse_quantity_and_unit(text: str) -> Tuple[Optional[int], str, Optional[int]]:
+def _coerce_qty(val: Union[int, float]) -> QuantityValue:
+    fval = float(val)
+    return int(fval) if fval.is_integer() else fval
+
+
+def parse_quantity_and_unit(text: str) -> Tuple[Optional[QuantityValue], str, Optional[QuantityValue]]:
     """
-    Extracts quantity, unit (PCS vs CARTON), and handles Indian number words.
+    Extracts quantity (int or float for fractions like 'dhai' / '2.5'), unit (PCS vs CARTON),
+    and handles Indian number words.
     Ignores technical numbers like '18 watt', '36w', '6500k', 'sector 63', 'SO-2026-00001'.
-    Returns: (parsed_quantity, unit_type, raw_numeric_value)
     """
     norm = normalize_text(text)
 
     # 1. Check correction pattern first: "50 nahi, 15 pieces" or "pachaas nahi, pandrah pieces"
-    correction_match = re.search(r"(\d+|[a-z]+)\s+nahi\s+(.+)$", norm)
+    correction_match = re.search(r"(\d+(?:\.\d+)?|[a-z]+)\s+nahi\s+(.+)$", norm)
     if correction_match:
         target_part = correction_match.group(2).strip()
-        num_m = re.search(r"\b(\d+)\b", target_part)
+        num_m = re.search(r"\b(\d+(?:\.\d+)?)\b", target_part)
         if num_m:
-            qty = int(num_m.group(1))
-            return qty, _detect_unit(norm), qty
+            qty = _coerce_qty(float(num_m.group(1)))
+            return qty, _detect_unit(target_part if _detect_unit(target_part) == "CARTON" else norm), qty
         for w, val in sorted(HINDI_NUMBER_WORDS.items(), key=lambda x: -len(x[0])):
             if re.search(r"\b" + re.escape(w) + r"\b", target_part):
-                return val, _detect_unit(norm), val
+                qval = _coerce_qty(val)
+                return qval, _detect_unit(norm), qval
 
-    # Strip technical specifications (wattages, CCT Kelvin, order numbers, sectors) before quantity matching
+    # Strip technical specifications (wattages, CCT Kelvin, order numbers, sectors, item/line numbers) before quantity matching
     cleaned = re.sub(r"\bso-\d{4}-\d+\b", " ", norm)
     cleaned = re.sub(r"\b\d+\s*(?:watt|watts|w|wat|vat|k|mm|ft|feet|inch|mtr|meter)\b", " ", cleaned)
-    cleaned = re.sub(r"\b(?:sector|sec)\s*\d+\b", " ", cleaned)
+    cleaned = re.sub(r"\b(?:sector|sec|line|item)\s*\d+\b", " ", cleaned)
 
-    # 2. Check compound Hindi number phrases (e.g. "dedh sau", "dhai sau", "paune do sau")
+    # 2. Check compound Hindi number phrases (e.g. "dedh sau", "dhai sau", "sadhe teen")
     for phrase, val in sorted(HINDI_NUMBER_WORDS.items(), key=lambda x: -len(x[0])):
         if " " not in phrase:
             continue
         if re.search(r"\b" + re.escape(phrase) + r"\b", cleaned):
-            return val, _detect_unit(cleaned), val
+            qval = _coerce_qty(val)
+            return qval, _detect_unit(cleaned), qval
 
-    # 3. Check standard numeric digits (e.g., 50 pieces, 2 cartons, 100 nag, or standalone 50)
-    digit_match = re.search(r"\b(\d+)\s*(piece|pieces|pcs|nag|peece|pc|carton|cartons|peti|dabba|box|boxes)?\b", cleaned)
+    # 3. Check numeric digits (integers or decimals like 2.5 carton, 50 pieces)
+    digit_match = re.search(r"\b(\d+(?:\.\d+)?)\s*(piece|pieces|pcs|nag|peece|pc|carton|cartons|peti|dabba|box|boxes)?\b", cleaned)
     if digit_match:
-        qty = int(digit_match.group(1))
+        qty = _coerce_qty(float(digit_match.group(1)))
         unit = _detect_unit(cleaned, digit_match.group(2))
         return qty, unit, qty
 
-    # 4. Check single Hindi number words (e.g. "bees", "pachaas", "do carton")
+    # 4. Check single Hindi number words (including 'dhai', 'dedh', 'sawa', 'bees', 'pachaas')
     for word, val in sorted(HINDI_NUMBER_WORDS.items(), key=lambda x: -len(x[0])):
         if " " in word:
             continue
         if re.search(r"\b" + re.escape(word) + r"\b", cleaned):
-            return val, _detect_unit(cleaned), val
+            qval = _coerce_qty(val)
+            return qval, _detect_unit(cleaned), qval
 
     return None, "PCS", None
 
@@ -196,19 +327,7 @@ def extract_brand(text: str) -> Optional[str]:
 
 def extract_category(text: str) -> Optional[str]:
     norm = normalize_text(text)
-    category_aliases = {
-        "panel": "Panel",
-        "batten": "Batten",
-        "patti": "Batten",
-        "tubelight": "Batten",
-        "cob": "COB",
-        "downlight": "COB",
-        "flood": "Flood",
-        "street": "Street",
-        "strip": "Strip",
-        "chandelier": "Chandelier",
-    }
-    for kw, cat in category_aliases.items():
+    for kw, cat in CATEGORY_ALIASES.items():
         if re.search(r"\b" + kw + r"s?\b", norm):
             return cat
     return None

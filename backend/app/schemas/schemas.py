@@ -129,6 +129,8 @@ class OrderDraftItem(BaseModel):
     notes: Optional[str] = None
 
 class OrderDraft(BaseModel):
+    draft_id: Optional[str] = None
+    version: int = 1
     customer_id: Optional[int] = None
     customer_name: Optional[str] = None
     warehouse_id: Optional[int] = None
@@ -139,6 +141,8 @@ class OrderDraft(BaseModel):
     gst_amount: Decimal = Decimal("0.00")
     total_amount: Decimal = Decimal("0.00")
     status: str = "DRAFT"
+    expires_at: Optional[datetime] = None
+
 
 class OrderCreate(BaseModel):
     customer_id: int
@@ -146,6 +150,7 @@ class OrderCreate(BaseModel):
     items: List[OrderItemBase]
     voice_transcript: Optional[str] = None
     idempotency_key: Optional[str] = None
+    draft_id: Optional[str] = None
 
 class OrderRead(BaseModel):
     id: int
@@ -233,6 +238,8 @@ class ClarificationOption(BaseModel):
     value: Any
     detail: Optional[str] = None
     confidence: float = 0.0
+    item_index: Optional[int] = None
+
 
 class StockValidationDetail(BaseModel):
     product_id: int
@@ -246,6 +253,7 @@ class StockValidationDetail(BaseModel):
     is_sufficient: bool
     alternative_warehouses: List[Dict[str, Any]] = []
 
+
 class CreditValidationDetail(BaseModel):
     customer_id: int
     credit_limit: Decimal
@@ -256,22 +264,27 @@ class CreditValidationDetail(BaseModel):
     is_breached: bool
     requires_approval: bool
 
+
 class VoiceProcessRequest(BaseModel):
     text: str
     session_id: Optional[str] = None
+    draft_id: Optional[str] = None
+    expected_version: Optional[int] = None
     existing_draft: Optional[OrderDraft] = None
     selected_warehouse_id: Optional[int] = None
     user_id: int = 1
+
 
 class VoiceProcessResponse(BaseModel):
     step: str  # TRANSCRIBING, PARSING, RESOLVING, VALIDATING, CLARIFICATION, APPROVAL_PENDING, REVIEW, COMMITTED, FAILED
     speech_response: str
     transcript: str
     normalized_text: str
-    intent: str  # CREATE_ORDER, STOCK_ENQUIRY, BALANCE_ENQUIRY, STATUS_CHECK, CORRECTION, CANCEL
+    intent: str  # CREATE_ORDER, STOCK_ENQUIRY, BALANCE_ENQUIRY, STATUS_CHECK, CORRECTION, ADD_ITEM, REMOVE_ITEM, CANCEL
     draft: OrderDraft
     clarifications: List[ClarificationOption] = []
     stock_validation: Optional[StockValidationDetail] = None
+    item_validations: List[StockValidationDetail] = []
     credit_validation: Optional[CreditValidationDetail] = None
     validation_passed: bool = False
     validation_messages: List[str] = []
