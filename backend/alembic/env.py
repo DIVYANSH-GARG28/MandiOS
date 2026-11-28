@@ -18,12 +18,19 @@ import os
 import sys
 sys.path.insert(0, os.path.realpath(os.path.join(os.path.dirname(__file__), '..')))
 
+from app.core.config import settings
 from app.core.database import Base
 from app.models.models import *  # import all models
 target_metadata = Base.metadata
 
-if os.environ.get("DATABASE_URL"):
-    _env_url = os.environ["DATABASE_URL"].strip()
+_configured_url = config.get_main_option("sqlalchemy.url") or ""
+_alembic_db_url = os.environ.get("DATABASE_URL") or (
+    settings.DATABASE_URL
+    if (not _configured_url or "mandiflow.db" in _configured_url or "driver://" in _configured_url)
+    else None
+)
+if _alembic_db_url:
+    _env_url = _alembic_db_url.strip()
     if _env_url.startswith("postgres://"):
         _env_url = _env_url.replace("postgres://", "postgresql://", 1)
     config.set_main_option("sqlalchemy.url", _env_url.replace("%", "%%"))

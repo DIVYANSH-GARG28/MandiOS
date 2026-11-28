@@ -1,3 +1,4 @@
+import os
 from typing import List
 from pydantic import ConfigDict
 from pydantic_settings import BaseSettings
@@ -43,7 +44,16 @@ class Settings(BaseSettings):
     # Built Frontend SPA Serving (set in all-in-one Docker / HF Spaces)
     FRONTEND_DIST_DIR: str = ""
 
-    model_config = ConfigDict(case_sensitive=True)
+    # Free Offline Semantic Matcher (ONNX MiniLM with zero-network phonetic fallback)
+    SEMANTIC_MODEL_ENABLED: bool = True
+    SEMANTIC_MODEL_REPO: str = "Xenova/paraphrase-multilingual-MiniLM-L12-v2"
+    SEMANTIC_CACHE_DIR: str = "~/.cache/mandiflow/semantic"
+
+    model_config = ConfigDict(
+        case_sensitive=True,
+        env_file=(".env", "../.env") if os.environ.get("APP_ENV") != "test" else None,
+        extra="ignore",
+    )
 
 
 def validate_runtime_security(cfg: Settings) -> None:
@@ -53,11 +63,18 @@ def validate_runtime_security(cfg: Settings) -> None:
 
 
 def validate_safe_test_database_url(database_url: str) -> None:
-    """Reject operational/development database targets during automated test runs."""
+    """Reject operational/development/remote database targets during automated test runs."""
     normalized = database_url.strip().lower()
-    if normalized.endswith("mandiflow.db") or "mandiflow_prod" in normalized:
+    if (
+        normalized.endswith("mandiflow.db")
+        or "mandiflow_prod" in normalized
+        or "postgresql" in normalized
+        or normalized.startswith("postgres://")
+        or "neon.tech" in normalized
+        or "supabase" in normalized
+    ):
         raise RuntimeError(
-            f"Refusing to run tests against operational/dev database URL: {database_url}"
+            f"Refusing to run tests against operational/dev/remote database URL: {database_url}"
         )
 
 

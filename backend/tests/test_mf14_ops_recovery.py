@@ -133,6 +133,12 @@ def test_mf14_ensure_initial_owner_and_postgres_url_normalization(tmp_path, monk
     # postgres:// is normalized cleanly to postgresql:// for SQLAlchemy 2.x + Neon/Supabase
     assert _normalize_db_url("postgres://u:p@host:5432/db?sslmode=require").startswith("postgresql://")
 
+    # Test DB safety rejects Neon/Supabase/PostgreSQL URLs
+    import pytest
+    from app.core.config import validate_safe_test_database_url
+    with pytest.raises(RuntimeError):
+        validate_safe_test_database_url("postgresql://user:pass@ep-demo.aws.neon.tech/neondb?sslmode=require")
+
     empty_db = tmp_path / "empty_pilot.db"
     eng = create_engine(f"sqlite:///{empty_db}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(bind=eng)

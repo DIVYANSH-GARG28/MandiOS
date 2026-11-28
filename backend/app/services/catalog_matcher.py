@@ -5,6 +5,7 @@ from rapidfuzz import fuzz
 
 from app.models.models import Customer, Order, OrderItem, Product, Warehouse
 from app.services.learning_service import lookup_active_learned_alias
+from app.services.semantic_matcher import rank_products_semantically
 
 
 class CatalogMatcher:
@@ -278,6 +279,20 @@ class CatalogMatcher:
 
         if scored and (has_spec_filters or scored[0][0] >= 55):
             return scored[0][2], [], "FUZZY_MATCH"
+
+        # Offline semantic matcher fallback (never silently guesses ambiguous attributes)
+        semantic_ranked = rank_products_semantically(self.distributor_id, query_text, matching_products, top_k=5)
+        viable = [(score, p) for score, p in semantic_ranked if score >= 0.42]
+        if viable:
+            top_score, top_prod = viable[0]
+            second_score = viable[1][0] if len(viable) > 1 else 0.0
+            if top_score >= 0.58 and (top_score - second_score) >= 0.12 and len(viable) == 1:
+                return top_prod, [], "SEMANTIC_MATCH"
+            ordered = sorted(
+                [p for _, p in viable[:4]],
+                key=lambda p: (-affinity.get(p.id, 0), p.id),
+            )
+            return None, [_serialize_candidate(p) for p in ordered], "CCT_AMBIGUOUS" if len({p.brand for p in ordered}) == 1 and len({p.wattage for p in ordered}) == 1 else "BRAND_AMBIGUOUS"
 
         return None, [], "NOT_FOUND"
 

@@ -42,9 +42,14 @@ def upgrade() -> None:
         bind.execute(
             sa.text(
                 "INSERT INTO distributors (id, code, name, city, state, is_active) "
-                "VALUES (1, 'DELHI-NCR-01', 'Delhi NCR Primary Distributor', 'Delhi NCR', 'Delhi', 1)"
-            )
+                "VALUES (1, 'DELHI-NCR-01', 'Delhi NCR Primary Distributor', 'Delhi NCR', 'Delhi', :active)"
+            ),
+            {"active": True},
         )
+        if bind.dialect.name == "postgresql":
+            bind.execute(
+                sa.text("SELECT setval(pg_get_serial_sequence('distributors', 'id'), COALESCE((SELECT MAX(id) FROM distributors), 1))")
+            )
 
     tenant_tables = [
         'users', 'warehouses', 'customers', 'products', 'inventory',

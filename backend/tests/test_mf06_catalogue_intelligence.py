@@ -198,3 +198,24 @@ def test_csv_preview_and_upsert_preserves_data():
         db.commit()
     finally:
         db.close()
+
+
+def test_semantic_matcher_ranks_without_silent_guesses():
+    from app.services.catalog_matcher import CatalogMatcher
+    from app.services.semantic_matcher import rank_products_semantically
+
+    seed_database()
+    db = SessionLocal()
+    try:
+        prods = db.query(Product).filter(Product.distributor_id == 1, Product.is_active == True).all()
+        ranked = rank_products_semantically(1, "chhat mein lagane wali slim panel", prods, top_k=3)
+        assert len(ranked) == 3
+        assert any("panel" in (p.category or "").lower() or "panel" in (p.model_name or "").lower() for _, p in ranked)
+
+        # Ensure ambiguous colloquial query never silently resolves a missing brand in CatalogMatcher
+        matcher = CatalogMatcher(db, distributor_id=1)
+        prod, opts, reason = matcher.match_product("flood light")
+        assert prod is None
+        assert reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS", "NOT_FOUND")
+    finally:
+        db.close()

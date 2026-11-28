@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mkdir -p /app/data "${WHISPER_CACHE_DIR:-/home/user/.cache/mandiflow/whisper}"
+mkdir -p /app/data "${WHISPER_CACHE_DIR:-/home/user/.cache/mandiflow/whisper}" "${SEMANTIC_CACHE_DIR:-/home/user/.cache/mandiflow/semantic}"
 
 # Generate a persistent random SECRET_KEY inside container data dir if none provided via environment
 if [ -z "${SECRET_KEY:-}" ]; then

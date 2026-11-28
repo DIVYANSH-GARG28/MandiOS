@@ -25,6 +25,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TALLY_SIMULATION_MODE=true \
     WHISPER_MODEL_SIZE=tiny \
     WHISPER_CACHE_DIR=/home/user/.cache/mandiflow/whisper \
+    SEMANTIC_CACHE_DIR=/home/user/.cache/mandiflow/semantic \
     FRONTEND_DIST_DIR=/app/frontend/dist
 
 # Runtime shared libraries required by opencv-python (RapidOCR), onnxruntime, ctranslate2 (faster-whisper)
@@ -50,7 +51,7 @@ COPY backend/ /app/backend/
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 
-RUN mkdir -p /app/data /home/user/.cache/mandiflow/whisper \
+RUN mkdir -p /app/data /home/user/.cache/mandiflow/whisper /home/user/.cache/mandiflow/semantic \
     && chmod +x /app/docker-entrypoint.sh \
     && chown -R user:user /app /home/user
 
