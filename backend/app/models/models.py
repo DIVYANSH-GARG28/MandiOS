@@ -11,11 +11,28 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class User(Base):
-    __tablename__ = "users"
+class Distributor(Base):
+    __tablename__ = "distributors"
 
     id = Column(Integer, primary_key=True, index=True)
-    username = Column(String(50), unique=True, index=True, nullable=False)
+    code = Column(String(40), unique=True, index=True, nullable=False)
+    name = Column(String(150), nullable=False)
+    city = Column(String(80), default="Delhi NCR")
+    state = Column(String(80), default="Delhi")
+    gstin = Column(String(20), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "username", name="uq_distributor_username"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    username = Column(String(50), index=True, nullable=False)
     full_name = Column(String(100), nullable=False)
     role = Column(String(20), nullable=False)  # operator, owner, accountant
     pin_hash = Column(String(255), nullable=False)
@@ -23,6 +40,7 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
 
+    distributor = relationship("Distributor")
     orders = relationship("Order", back_populates="created_by_user", foreign_keys="Order.created_by_id")
     audit_logs = relationship("AuditLog", back_populates="user")
 
@@ -38,9 +56,13 @@ class RevokedToken(Base):
 
 class Warehouse(Base):
     __tablename__ = "warehouses"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "code", name="uq_distributor_warehouse_code"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    code = Column(String(20), unique=True, index=True, nullable=False)  # BAWANA, BHAGIRATH, NOIDA
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    code = Column(String(20), index=True, nullable=False)  # BAWANA, BHAGIRATH, NOIDA
     name = Column(String(100), nullable=False)
     city = Column(String(50), default="Delhi NCR")
     address = Column(String(255), nullable=False)
@@ -54,19 +76,23 @@ class Warehouse(Base):
 
 class Customer(Base):
     __tablename__ = "customers"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "code", name="uq_distributor_customer_code"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    code = Column(String(20), unique=True, index=True, nullable=False)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    code = Column(String(20), index=True, nullable=False)
     name = Column(String(150), index=True, nullable=False)
-    alias_names = Column(Text, nullable=True)  # JSON or comma-separated colloquial aliases
+    alias_names = Column(Text, nullable=True)
     phone = Column(String(20), nullable=False)
     gstin = Column(String(20), nullable=True)
     city = Column(String(50), default="Delhi")
     state = Column(String(50), default="Delhi")
     credit_limit = Column(Numeric(12, 2), default=Decimal("100000.00"), nullable=False)
     outstanding_balance = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
-    tier = Column(String(10), default="A")  # A (wholesale preferred), B, C
-    payment_terms = Column(String(30), default="15_days")  # immediate, 7_days, 15_days, 30_days
+    tier = Column(String(10), default="A")  # A, B, C
+    payment_terms = Column(String(30), default="15_days")
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
 
@@ -76,20 +102,24 @@ class Customer(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "sku", name="uq_distributor_product_sku"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    sku = Column(String(50), unique=True, index=True, nullable=False)
-    brand = Column(String(50), index=True, nullable=False)  # Philips, Havells, Syska, etc.
-    category = Column(String(50), index=True, nullable=False)  # Panel, Batten, COB, Flood, Street, Strip, Chandelier
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    sku = Column(String(50), index=True, nullable=False)
+    brand = Column(String(50), index=True, nullable=False)
+    category = Column(String(50), index=True, nullable=False)
     model_name = Column(String(150), nullable=False)
-    wattage = Column(Integer, nullable=True)  # e.g., 7, 9, 12, 18, 24, 36, 50, 100
-    color_cct = Column(String(30), nullable=True)  # Cool White (6500K), Warm White (3000K), Natural White (4000K), RGB
-    pack_size = Column(Integer, default=20, nullable=False)  # Pieces per master carton
+    wattage = Column(Integer, nullable=True)
+    color_cct = Column(String(30), nullable=True)
+    pack_size = Column(Integer, default=20, nullable=False)
     unit = Column(String(10), default="PCS", nullable=False)
-    base_price = Column(Numeric(10, 2), nullable=False)  # Wholesale unit price
-    gst_rate = Column(Numeric(5, 2), default=Decimal("18.00"), nullable=False)  # GST percentage
+    base_price = Column(Numeric(10, 2), nullable=False)
+    gst_rate = Column(Numeric(5, 2), default=Decimal("18.00"), nullable=False)
     reorder_level = Column(Integer, default=50, nullable=False)
-    aliases = Column(Text, nullable=True)  # JSON or comma-separated colloquial names / terms
+    aliases = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
 
     inventories = relationship("Inventory", back_populates="product")
@@ -103,13 +133,14 @@ class Inventory(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
     warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=False)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
     on_hand = Column(Integer, default=0, nullable=False)
     reserved = Column(Integer, default=0, nullable=False)
     damaged = Column(Integer, default=0, nullable=False)
     blocked = Column(Integer, default=0, nullable=False)
-    version = Column(Integer, default=1, nullable=False)  # Optimistic concurrency control
+    version = Column(Integer, default=1, nullable=False)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     warehouse = relationship("Warehouse", back_populates="inventories")
@@ -117,21 +148,24 @@ class Inventory(Base):
 
     @property
     def available_stock(self) -> int:
-        # Strict wholesale formula: Available Stock = On-Hand − Reserved − Damaged − Blocked
         avail = self.on_hand - self.reserved - self.damaged - self.blocked
         return max(0, avail)
 
 
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "order_number", name="uq_distributor_order_number"),
+        UniqueConstraint("distributor_id", "idempotency_key", name="uq_distributor_idempotency_key"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    order_number = Column(String(30), unique=True, index=True, nullable=False)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    order_number = Column(String(30), index=True, nullable=False)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
     warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=False)
-    status = Column(String(30), default="DRAFT", index=True, nullable=False)  
-    # DRAFT, PENDING_APPROVAL, CONFIRMED, CANCELLED, SYNCED
-    order_type = Column(String(30), default="SALES_ORDER", nullable=False)  # Distinct from INVOICE
+    status = Column(String(30), default="DRAFT", index=True, nullable=False)
+    order_type = Column(String(30), default="SALES_ORDER", nullable=False)
     subtotal = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     gst_amount = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     total_amount = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
@@ -139,7 +173,7 @@ class Order(Base):
     voice_transcript = Column(Text, nullable=True)
     approval_required = Column(Boolean, default=False)
     approval_reason = Column(Text, nullable=True)
-    idempotency_key = Column(String(64), unique=True, nullable=True)
+    idempotency_key = Column(String(64), nullable=True)
     version = Column(Integer, default=1, nullable=False)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
@@ -159,7 +193,7 @@ class OrderItem(Base):
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
     quantity = Column(Integer, nullable=False)
-    pack_units = Column(String(20), default="PCS", nullable=False)  # PCS or CARTON
+    pack_units = Column(String(20), default="PCS", nullable=False)
     cartons = Column(Numeric(6, 2), nullable=True)
     unit_price = Column(Numeric(10, 2), nullable=False)
     total_price = Column(Numeric(12, 2), nullable=False)
@@ -174,17 +208,18 @@ class ApprovalRequest(Base):
     __tablename__ = "approval_requests"
 
     id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
     requested_by_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     reviewed_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    status = Column(String(20), default="PENDING", index=True, nullable=False)  # PENDING, APPROVED, REJECTED
+    status = Column(String(20), default="PENDING", index=True, nullable=False)
     breach_amount = Column(Numeric(12, 2), nullable=False)
     credit_limit = Column(Numeric(12, 2), nullable=False)
     current_outstanding = Column(Numeric(12, 2), nullable=False)
     order_amount = Column(Numeric(12, 2), nullable=False)
     reason = Column(Text, nullable=False)
-    order_version = Column(Integer, nullable=False)  # Version binding to prevent race updates
+    order_version = Column(Integer, nullable=False)
     owner_notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     reviewed_at = Column(DateTime, nullable=True)
@@ -199,8 +234,9 @@ class TallyQueue(Base):
     __tablename__ = "tally_queue"
 
     id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
-    status = Column(String(20), default="PENDING", index=True, nullable=False)  # PENDING, SYNCED, FAILED
+    status = Column(String(20), default="PENDING", index=True, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)
     last_error = Column(Text, nullable=True)
     tally_xml = Column(Text, nullable=False)
@@ -214,7 +250,8 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True, index=True)
-    entity_type = Column(String(30), index=True, nullable=False)  # ORDER, INVENTORY, APPROVAL, TALLY, VOICE
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    entity_type = Column(String(30), index=True, nullable=False)
     entity_id = Column(Integer, nullable=True)
     action = Column(String(50), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)

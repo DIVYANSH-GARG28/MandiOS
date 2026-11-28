@@ -22,6 +22,9 @@ from app.core.database import Base
 from app.models.models import *  # import all models
 target_metadata = Base.metadata
 
+if os.environ.get("DATABASE_URL"):
+    config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"].replace("%", "%%"))
+
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")

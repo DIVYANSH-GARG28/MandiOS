@@ -63,10 +63,10 @@ def get_orders(
     status: Optional[str] = None,
     customer_id: Optional[int] = None,
     warehouse_id: Optional[int] = None,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Order).order_by(Order.id.desc())
+    query = db.query(Order).filter(Order.distributor_id == current_user.distributor_id).order_by(Order.id.desc())
     if status:
         query = query.filter(Order.status == status)
     if customer_id:
@@ -80,10 +80,16 @@ def get_orders(
 @router.get("/audit-logs", response_model=List[AuditLogRead])
 def get_audit_logs(
     limit: int = Query(50, ge=1, le=200),
-    _user: User = Depends(require_roles("owner", "accountant")),
+    current_user: User = Depends(require_roles("owner", "accountant")),
     db: Session = Depends(get_db),
 ):
-    logs = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(limit).all()
+    logs = (
+        db.query(AuditLog)
+        .filter(AuditLog.distributor_id == current_user.distributor_id)
+        .order_by(AuditLog.id.desc())
+        .limit(limit)
+        .all()
+    )
     return [
         AuditLogRead(
             id=log.id,
@@ -104,7 +110,7 @@ def create_order(
     current_user: User = Depends(require_roles("operator", "owner")),
     db: Session = Depends(get_db)
 ):
-    service = OrderService(db)
+    service = OrderService(db, distributor_id=current_user.distributor_id)
     items_data = [item.model_dump() for item in payload.items]
     try:
         order = service.create_sales_order(
@@ -121,8 +127,8 @@ def create_order(
 
 
 @router.get("/{id}", response_model=OrderRead)
-def get_order_by_id(id: int, _user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    o = db.query(Order).filter(Order.id == id).first()
+def get_order_by_id(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    o = db.query(Order).filter(Order.id == id, Order.distributor_id == current_user.distributor_id).first()
     if not o:
         raise HTTPException(status_code=404, detail="Order not found")
     return _serialize_order(o)
@@ -135,7 +141,7 @@ def cancel_order(
     current_user: User = Depends(require_roles("operator", "owner")),
     db: Session = Depends(get_db)
 ):
-    service = OrderService(db)
+    service = OrderService(db, distributor_id=current_user.distributor_id)
     try:
         order = service.cancel_sales_order(
             order_id=id,

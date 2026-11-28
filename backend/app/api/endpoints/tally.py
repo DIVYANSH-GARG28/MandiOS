@@ -17,10 +17,14 @@ class SyncTriggerRequest(BaseModel):
 @router.get("/queue", response_model=List[TallyQueueRead])
 def get_tally_queue(
     status: Optional[str] = None,
-    _user: User = Depends(require_roles("owner", "accountant")),
+    current_user: User = Depends(require_roles("owner", "accountant")),
     db: Session = Depends(get_db),
 ):
-    query = db.query(TallyQueue).order_by(TallyQueue.id.desc())
+    query = (
+        db.query(TallyQueue)
+        .filter(TallyQueue.distributor_id == current_user.distributor_id)
+        .order_by(TallyQueue.id.desc())
+    )
     if status:
         query = query.filter(TallyQueue.status == status)
 
@@ -44,11 +48,16 @@ def get_tally_queue(
 @router.post("/sync")
 def sync_tally_entry(
     req: SyncTriggerRequest,
-    _user: User = Depends(require_roles("owner", "accountant")),
+    current_user: User = Depends(require_roles("owner", "accountant")),
     db: Session = Depends(get_db),
 ):
     try:
-        updated = process_tally_queue_item(db, req.queue_id, simulate_failure=req.simulate_failure)
+        updated = process_tally_queue_item(
+            db,
+            req.queue_id,
+            simulate_failure=req.simulate_failure,
+            distributor_id=current_user.distributor_id,
+        )
         return {
             "success": updated.status == "SYNCED",
             "status": updated.status,
@@ -56,18 +65,24 @@ def sync_tally_entry(
             "error": updated.last_error,
             "sync_timestamp": updated.sync_timestamp
         }
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=404, detail=msg)
+        raise HTTPException(status_code=400, detail=msg)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.get("/reconciliation")
 def get_tally_reconciliation(
-    _user: User = Depends(require_roles("owner", "accountant")),
+    current_user: User = Depends(require_roles("owner", "accountant")),
     db: Session = Depends(get_db),
 ):
-    total = db.query(TallyQueue).count()
-    synced = db.query(TallyQueue).filter(TallyQueue.status == "SYNCED").count()
-    failed = db.query(TallyQueue).filter(TallyQueue.status == "FAILED").count()
-    pending = db.query(TallyQueue).filter(TallyQueue.status == "PENDING").count()
+    base = db.query(TallyQueue).filter(TallyQueue.distributor_id == current_user.distributor_id)
+    total = base.count()
+    synced = base.filter(TallyQueue.status == "SYNCED").count()
+    failed = base.filter(TallyQueue.status == "FAILED").count()
+    pending = base.filter(TallyQueue.status == "PENDING").count()
 
     return {
         "total_queued": total,

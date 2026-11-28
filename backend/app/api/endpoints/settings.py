@@ -9,12 +9,20 @@ from app.schemas.schemas import WarehouseRead, UserRead
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 @router.get("/warehouses", response_model=List[WarehouseRead])
-def get_warehouses(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return db.query(Warehouse).filter(Warehouse.is_active == True).all()
+def get_warehouses(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return (
+        db.query(Warehouse)
+        .filter(Warehouse.distributor_id == current_user.distributor_id, Warehouse.is_active == True)
+        .all()
+    )
 
 @router.get("/users", response_model=List[UserRead])
-def get_demo_users(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return db.query(User).filter(User.is_active == True).all()
+def get_demo_users(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return (
+        db.query(User)
+        .filter(User.distributor_id == current_user.distributor_id, User.is_active == True)
+        .all()
+    )
 
 @router.get("/system-info")
 def get_system_info(_user: User = Depends(get_current_user)):

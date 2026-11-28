@@ -3,14 +3,27 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 from app.core.database import SessionLocal, engine, Base
 from app.core.security import hash_pin
-from app.models.models import User, Warehouse, Customer, Product, Inventory, Order, OrderItem, TallyQueue, AuditLog
+from app.models.models import Distributor, User, Warehouse, Customer, Product, Inventory, Order, OrderItem, TallyQueue, AuditLog
 
 def seed_database():
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
-        # Check if already seeded
-        if db.query(Product).count() >= 100:
+        # Ensure primary distributor exists
+        dist = db.query(Distributor).filter(Distributor.code == "DELHI-NCR-01").first()
+        if not dist:
+            dist = Distributor(
+                code="DELHI-NCR-01",
+                name="Delhi NCR Primary Distributor",
+                city="Delhi NCR",
+                state="Delhi",
+                gstin="07AAACM1234A1Z5",
+            )
+            db.add(dist)
+            db.flush()
+
+        # Check if already seeded for this distributor
+        if db.query(Product).filter(Product.distributor_id == dist.id).count() >= 100:
             print("Database already seeded with 100+ SKUs.")
             return
 
@@ -18,13 +31,13 @@ def seed_database():
 
         # 1. Seed Demo Users with Argon2id hashed PINs (demo/dev only)
         users_data = [
-            {"username": "operator", "full_name": "Rajesh Kumar", "role": "operator", "pin_hash": hash_pin(os.environ.get("DEMO_OPERATOR_PIN", "1234"))},
-            {"username": "owner", "full_name": "Ramesh Sharma", "role": "owner", "pin_hash": hash_pin(os.environ.get("DEMO_OWNER_PIN", "9999"))},
-            {"username": "accountant", "full_name": "Sunita Verma", "role": "accountant", "pin_hash": hash_pin(os.environ.get("DEMO_ACCOUNTANT_PIN", "5678"))},
+            {"distributor_id": dist.id, "username": "operator", "full_name": "Rajesh Kumar", "role": "operator", "pin_hash": hash_pin(os.environ.get("DEMO_OPERATOR_PIN", "1234"))},
+            {"distributor_id": dist.id, "username": "owner", "full_name": "Ramesh Sharma", "role": "owner", "pin_hash": hash_pin(os.environ.get("DEMO_OWNER_PIN", "9999"))},
+            {"distributor_id": dist.id, "username": "accountant", "full_name": "Sunita Verma", "role": "accountant", "pin_hash": hash_pin(os.environ.get("DEMO_ACCOUNTANT_PIN", "5678"))},
         ]
         user_objs = []
         for u in users_data:
-            user = db.query(User).filter(User.username == u["username"]).first()
+            user = db.query(User).filter(User.distributor_id == dist.id, User.username == u["username"]).first()
             if not user:
                 user = User(**u)
                 db.add(user)
@@ -60,9 +73,9 @@ def seed_database():
         ]
         wh_objs = {}
         for w in warehouses_data:
-            wh = db.query(Warehouse).filter(Warehouse.code == w["code"]).first()
+            wh = db.query(Warehouse).filter(Warehouse.distributor_id == dist.id, Warehouse.code == w["code"]).first()
             if not wh:
-                wh = Warehouse(**w)
+                wh = Warehouse(distributor_id=dist.id, **w)
                 db.add(wh)
                 db.flush()
             wh_objs[w["code"]] = wh
@@ -311,9 +324,9 @@ def seed_database():
             }
         ]
         for c in customers_data:
-            cust = db.query(Customer).filter(Customer.code == c["code"]).first()
+            cust = db.query(Customer).filter(Customer.distributor_id == dist.id, Customer.code == c["code"]).first()
             if not cust:
-                db.add(Customer(**c))
+                db.add(Customer(distributor_id=dist.id, **c))
 
         db.flush()
 
@@ -432,14 +445,14 @@ def seed_database():
 
         print(f"Adding {len(products_list)} product SKUs...")
         for p in products_list:
-            prod = db.query(Product).filter(Product.sku == p["sku"]).first()
+            prod = db.query(Product).filter(Product.distributor_id == dist.id, Product.sku == p["sku"]).first()
             if not prod:
-                db.add(Product(**p))
+                db.add(Product(distributor_id=dist.id, **p))
 
         db.flush()
 
         # 5. Seed Inventory across 3 Godowns for all Products
-        all_prods = db.query(Product).all()
+        all_prods = db.query(Product).filter(Product.distributor_id == dist.id).all()
         bawana_wh = wh_objs["BAWANA"]
         bhagirath_wh = wh_objs["BHAGIRATH"]
         noida_wh = wh_objs["NOIDA"]
@@ -447,36 +460,28 @@ def seed_database():
         for prod in all_prods:
             # Special case for Philips 18W CW Panel
             if prod.sku == "PHIL-18W-CW-PNL":
-                # Bawana: 275 available
-                db.add(Inventory(warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=300, reserved=20, damaged=5, blocked=0))
-                # Bhagirath: 140 available
-                db.add(Inventory(warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=150, reserved=10, damaged=0, blocked=0))
-                # Noida: 200 available
-                db.add(Inventory(warehouse_id=noida_wh.id, product_id=prod.id, on_hand=200, reserved=0, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=300, reserved=20, damaged=5, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=150, reserved=10, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=noida_wh.id, product_id=prod.id, on_hand=200, reserved=0, damaged=0, blocked=0))
             elif prod.sku == "PHIL-18W-WW-PNL":
-                # Bawana: 180 available
-                db.add(Inventory(warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=200, reserved=15, damaged=5, blocked=0))
-                # Bhagirath: 90 available
-                db.add(Inventory(warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=100, reserved=10, damaged=0, blocked=0))
-                # Noida: 120 available
-                db.add(Inventory(warehouse_id=noida_wh.id, product_id=prod.id, on_hand=120, reserved=0, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=200, reserved=15, damaged=5, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=100, reserved=10, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=noida_wh.id, product_id=prod.id, on_hand=120, reserved=0, damaged=0, blocked=0))
             elif prod.sku == "HAVL-36W-CW-BAT":
-                # Limited stock test scenario: 25 available in Bawana, 60 in Bhagirath
-                # 40 requested in Bawana -> only 25 available!
-                db.add(Inventory(warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=30, reserved=5, damaged=0, blocked=0))
-                db.add(Inventory(warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=70, reserved=10, damaged=0, blocked=0))
-                db.add(Inventory(warehouse_id=noida_wh.id, product_id=prod.id, on_hand=50, reserved=0, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=30, reserved=5, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=70, reserved=10, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=noida_wh.id, product_id=prod.id, on_hand=50, reserved=0, damaged=0, blocked=0))
             else:
-                # Normal distribution
-                db.add(Inventory(warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=150, reserved=10, damaged=2, blocked=0))
-                db.add(Inventory(warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=80, reserved=5, damaged=1, blocked=0))
-                db.add(Inventory(warehouse_id=noida_wh.id, product_id=prod.id, on_hand=100, reserved=0, damaged=0, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bawana_wh.id, product_id=prod.id, on_hand=150, reserved=10, damaged=2, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=bhagirath_wh.id, product_id=prod.id, on_hand=80, reserved=5, damaged=1, blocked=0))
+                db.add(Inventory(distributor_id=dist.id, warehouse_id=noida_wh.id, product_id=prod.id, on_hand=100, reserved=0, damaged=0, blocked=0))
 
         # 6. Seed a few existing Sales Orders and Tally entries for realistic dashboard KPIs
-        sharma_cust = db.query(Customer).filter(Customer.code == "CUST-001").first()
-        op_user = db.query(User).filter(User.username == "operator").first()
+        sharma_cust = db.query(Customer).filter(Customer.distributor_id == dist.id, Customer.code == "CUST-001").first()
+        op_user = db.query(User).filter(User.distributor_id == dist.id, User.username == "operator").first()
 
         sample_order = Order(
+            distributor_id=dist.id,
             order_number="SO-2026-00001",
             customer_id=sharma_cust.id,
             warehouse_id=bawana_wh.id,
@@ -493,7 +498,7 @@ def seed_database():
         db.add(sample_order)
         db.flush()
 
-        phil_cw = db.query(Product).filter(Product.sku == "PHIL-18W-CW-PNL").first()
+        phil_cw = db.query(Product).filter(Product.distributor_id == dist.id, Product.sku == "PHIL-18W-CW-PNL").first()
         db.add(OrderItem(
             order_id=sample_order.id,
             product_id=phil_cw.id,
@@ -508,6 +513,7 @@ def seed_database():
 
         # Seed initial Tally queue item
         db.add(TallyQueue(
+            distributor_id=dist.id,
             order_id=sample_order.id,
             status="SYNCED",
             attempts=1,
@@ -516,6 +522,7 @@ def seed_database():
 
         # Seed Audit Log
         db.add(AuditLog(
+            distributor_id=dist.id,
             entity_type="SYSTEM",
             action="DATABASE_SEEDED",
             user_id=op_user.id,

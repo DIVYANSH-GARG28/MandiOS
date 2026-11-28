@@ -24,27 +24,28 @@ def process_voice_input(
     db: Session = Depends(get_db),
 ):
     req.user_id = current_user.id
-    service = VoiceService(db)
+    service = VoiceService(db, distributor_id=current_user.distributor_id)
     return service.process_voice_turn(req)
 
 
 @router.post("/apply-clarification", response_model=VoiceProcessResponse)
 def apply_clarification(
     req: ClarificationApplyRequest,
-    _current_user: User = Depends(require_roles("operator", "owner")),
+    current_user: User = Depends(require_roles("operator", "owner")),
     db: Session = Depends(get_db),
 ):
-    service = VoiceService(db)
+    dist_id = current_user.distributor_id
+    service = VoiceService(db, distributor_id=dist_id)
     draft = req.draft
 
     if req.field == "customer":
-        cust = db.query(Customer).filter(Customer.id == req.value).first()
+        cust = db.query(Customer).filter(Customer.id == req.value, Customer.distributor_id == dist_id).first()
         if not cust:
             raise HTTPException(status_code=404, detail="Customer not found")
         draft.customer_id = cust.id
         draft.customer_name = cust.name
     elif req.field == "warehouse":
-        wh = db.query(Warehouse).filter(Warehouse.id == req.value).first()
+        wh = db.query(Warehouse).filter(Warehouse.id == req.value, Warehouse.distributor_id == dist_id).first()
         if not wh:
             raise HTTPException(status_code=404, detail="Warehouse not found")
         draft.warehouse_id = wh.id
@@ -55,7 +56,7 @@ def apply_clarification(
         if qty <= 0:
             raise HTTPException(status_code=400, detail="Quantity must be positive")
         if draft.items and draft.items[0].product_id:
-            prod = db.query(Product).filter(Product.id == draft.items[0].product_id).first()
+            prod = db.query(Product).filter(Product.id == draft.items[0].product_id, Product.distributor_id == dist_id).first()
             if prod:
                 draft.items = [service.build_resolved_item(prod, qty, "PCS")]
         elif draft.items:
@@ -63,7 +64,7 @@ def apply_clarification(
             draft.items[0].pack_units = "PCS"
             draft.items[0].cartons = None
     elif req.field == "product":
-        prod = db.query(Product).filter(Product.id == req.value).first()
+        prod = db.query(Product).filter(Product.id == req.value, Product.distributor_id == dist_id).first()
         if not prod:
             raise HTTPException(status_code=404, detail="Product not found")
         qty = draft.items[0].quantity if draft.items else 0

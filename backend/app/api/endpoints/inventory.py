@@ -1,5 +1,5 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
@@ -21,10 +21,12 @@ def get_inventory(
     warehouse_id: Optional[int] = None,
     brand: Optional[str] = None,
     category: Optional[str] = None,
-    _user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Inventory).join(Product).join(Warehouse)
+    query = db.query(Inventory).join(Product).join(Warehouse).filter(
+        Inventory.distributor_id == current_user.distributor_id
+    )
     if warehouse_id:
         query = query.filter(Inventory.warehouse_id == warehouse_id)
     if brand:
@@ -52,8 +54,11 @@ def get_inventory(
     ]
 
 @router.get("/products", response_model=List[ProductRead])
-def get_products(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return db.query(Product).filter(Product.is_active == True).all()
+def get_products(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return db.query(Product).filter(
+        Product.distributor_id == current_user.distributor_id,
+        Product.is_active == True,
+    ).all()
 
 @router.post("/adjust")
 def adjust_inventory(
@@ -61,12 +66,20 @@ def adjust_inventory(
     owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
+    dist_id = owner.distributor_id
+    prod = db.query(Product).filter(Product.id == req.product_id, Product.distributor_id == dist_id).first()
+    wh = db.query(Warehouse).filter(Warehouse.id == req.warehouse_id, Warehouse.distributor_id == dist_id).first()
+    if not prod or not wh:
+        raise HTTPException(status_code=404, detail="Product or warehouse not found in this distributor.")
+
     inv = db.query(Inventory).filter(
+        Inventory.distributor_id == dist_id,
         Inventory.product_id == req.product_id,
         Inventory.warehouse_id == req.warehouse_id
     ).first()
     if not inv:
         inv = Inventory(
+            distributor_id=dist_id,
             product_id=req.product_id,
             warehouse_id=req.warehouse_id,
             on_hand=max(0, req.on_hand_delta),
@@ -82,6 +95,7 @@ def adjust_inventory(
         inv.version += 1
     db.flush()
     db.add(AuditLog(
+        distributor_id=dist_id,
         entity_type="INVENTORY",
         entity_id=inv.id,
         action="INVENTORY_ADJUSTED",

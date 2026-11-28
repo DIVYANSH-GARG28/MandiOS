@@ -74,12 +74,13 @@ def reset_login_throttle_for_tests() -> None:
 
 
 def create_session_token(user: User, expires_in_seconds: Optional[int] = None) -> tuple[str, dict]:
-    """Create an HMAC-SHA256 signed token bound to jti, user id, role, and token_version."""
+    """Create an HMAC-SHA256 signed token bound to jti, user id, distributor_id, role, and token_version."""
     ttl = expires_in_seconds if expires_in_seconds is not None else settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
     now = int(time.time())
     payload = {
         "jti": uuid.uuid4().hex,
         "sub": user.id,
+        "did": user.distributor_id,
         "username": user.username,
         "role": user.role,
         "ver": user.token_version,

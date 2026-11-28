@@ -106,8 +106,9 @@ def generate_tally_sales_order_xml(order: Order, customer: Customer, items: List
 
     return "\n".join(xml_lines)
 
-def enqueue_tally_sync(db: Session, order_id: int, tally_xml: str) -> TallyQueue:
+def enqueue_tally_sync(db: Session, order_id: int, tally_xml: str, distributor_id: int = 1) -> TallyQueue:
     entry = TallyQueue(
+        distributor_id=distributor_id,
         order_id=order_id,
         status="PENDING",
         attempts=0,
@@ -117,9 +118,17 @@ def enqueue_tally_sync(db: Session, order_id: int, tally_xml: str) -> TallyQueue
     db.flush()
     return entry
 
-def process_tally_queue_item(db: Session, entry_id: int, simulate_failure: bool = False) -> TallyQueue:
+def process_tally_queue_item(
+    db: Session,
+    entry_id: int,
+    simulate_failure: bool = False,
+    distributor_id: Optional[int] = None,
+) -> TallyQueue:
     """Simulates sending XML to Tally Prime running locally on port 9000"""
-    entry = db.query(TallyQueue).filter(TallyQueue.id == entry_id).first()
+    q = db.query(TallyQueue).filter(TallyQueue.id == entry_id)
+    if distributor_id is not None:
+        q = q.filter(TallyQueue.distributor_id == distributor_id)
+    entry = q.first()
     if not entry:
         raise ValueError(f"Tally queue item {entry_id} not found.")
 
@@ -133,11 +142,15 @@ def process_tally_queue_item(db: Session, entry_id: int, simulate_failure: bool 
         entry.sync_timestamp = datetime.now(timezone.utc)
 
         # Update order status if confirmed
-        order = db.query(Order).filter(Order.id == entry.order_id).first()
+        order = db.query(Order).filter(
+            Order.id == entry.order_id,
+            Order.distributor_id == entry.distributor_id,
+        ).first()
         if order and order.status == "CONFIRMED":
             order.status = "SYNCED"
 
     db.add(AuditLog(
+        distributor_id=entry.distributor_id,
         entity_type="TALLY",
         entity_id=entry.id,
         action=f"TALLY_SYNC_{entry.status}",

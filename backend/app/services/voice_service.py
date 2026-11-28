@@ -22,10 +22,11 @@ def _q2(val: Decimal) -> Decimal:
 
 
 class VoiceService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, distributor_id: int = 1):
         self.db = db
-        self.matcher = CatalogMatcher(db)
-        self.validator = ValidationService(db)
+        self.distributor_id = distributor_id
+        self.matcher = CatalogMatcher(db, distributor_id=distributor_id)
+        self.validator = ValidationService(db, distributor_id=distributor_id)
 
     @staticmethod
     def build_resolved_item(product: Product, qty: int, unit: str = "PCS") -> OrderDraftItem:
@@ -197,19 +198,20 @@ class VoiceService:
         if intent == "STATUS_CHECK":
             order_num = extract_order_number(raw_text)
             order_obj = None
+            base_orders = self.db.query(Order).filter(Order.distributor_id == self.distributor_id)
             if order_num:
-                order_obj = self.db.query(Order).filter(Order.order_number == order_num).first()
+                order_obj = base_orders.filter(Order.order_number == order_num).first()
             else:
                 cust, _, _ = self.matcher.match_customer(normalized)
                 if cust:
                     order_obj = (
-                        self.db.query(Order)
+                        base_orders
                         .filter(Order.customer_id == cust.id)
                         .order_by(Order.id.desc())
                         .first()
                     )
                 else:
-                    order_obj = self.db.query(Order).order_by(Order.id.desc()).first()
+                    order_obj = base_orders.order_by(Order.id.desc()).first()
 
             if order_obj:
                 tally_state = order_obj.tally_entry.status if order_obj.tally_entry else "NOT_ENQUEUED"
@@ -395,7 +397,10 @@ class VoiceService:
                 draft.warehouse_name = wh.name
                 draft.warehouse_code = wh.code
         elif req.selected_warehouse_id and not draft.warehouse_id:
-            wh = self.db.query(Warehouse).filter(Warehouse.id == req.selected_warehouse_id).first()
+            wh = self.db.query(Warehouse).filter(
+                Warehouse.id == req.selected_warehouse_id,
+                Warehouse.distributor_id == self.distributor_id,
+            ).first()
             if wh:
                 draft.warehouse_id = wh.id
                 draft.warehouse_name = wh.name
@@ -435,7 +440,10 @@ class VoiceService:
         # Handle quantity/unit correction on an already-resolved draft item ("50 nahi, 15 pieces")
         if draft.items and draft.items[0].resolved and (intent == "CORRECTION" or (qty is not None and not brand and not wattage and not category)):
             if qty is not None and draft.items[0].product_id:
-                prod = self.db.query(Product).filter(Product.id == draft.items[0].product_id).first()
+                prod = self.db.query(Product).filter(
+                    Product.id == draft.items[0].product_id,
+                    Product.distributor_id == self.distributor_id,
+                ).first()
                 if prod:
                     target_unit = unit or draft.items[0].pack_units or "PCS"
                     draft.items = [self.build_resolved_item(prod, qty, target_unit)]

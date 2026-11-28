@@ -14,13 +14,17 @@ def _q2(val: Decimal) -> Decimal:
 
 
 class OrderService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, distributor_id: Optional[int] = None):
         self.db = db
+        self.distributor_id = distributor_id
 
-    def generate_order_number(self) -> str:
-        max_id = self.db.query(func.max(Order.id)).scalar() or 0
-        next_num = max_id + 1
-        while self.db.query(Order).filter(Order.order_number == f"SO-2026-{next_num:05d}").first():
+    def generate_order_number(self, distributor_id: int) -> str:
+        count = self.db.query(Order).filter(Order.distributor_id == distributor_id).count()
+        next_num = count + 1
+        while self.db.query(Order).filter(
+            Order.distributor_id == distributor_id,
+            Order.order_number == f"SO-2026-{next_num:05d}",
+        ).first():
             next_num += 1
         return f"SO-2026-{next_num:05d}"
 
@@ -35,15 +39,9 @@ class OrderService:
         force_with_approval: bool = False
     ) -> Order:
         """
-        Atomically validates stock, reserves inventory, creates sales order,
-        enqueues Tally sync (when confirmed), and logs audit trail.
+        Atomically validates distributor boundaries, stock, reserves inventory,
+        creates sales order, enqueues Tally sync (when confirmed), and logs audit trail.
         """
-        # Idempotency check
-        if idempotency_key:
-            existing = self.db.query(Order).filter(Order.idempotency_key == idempotency_key).first()
-            if existing:
-                return existing
-
         if not items:
             raise ValueError("Order must contain at least one item.")
 
@@ -51,13 +49,34 @@ class OrderService:
         if not user:
             raise ValueError(f"Active user with ID {user_id} does not exist.")
 
-        customer = self.db.query(Customer).filter(Customer.id == customer_id, Customer.is_active == True).first()
-        if not customer:
-            raise ValueError(f"Customer with ID {customer_id} does not exist.")
+        dist_id = self.distributor_id if self.distributor_id is not None else user.distributor_id
+        if user.distributor_id != dist_id:
+            raise ValueError("Cross-distributor user reference rejected.")
 
-        warehouse = self.db.query(Warehouse).filter(Warehouse.id == warehouse_id, Warehouse.is_active == True).first()
+        # Idempotency check (scoped to distributor)
+        if idempotency_key:
+            existing = self.db.query(Order).filter(
+                Order.distributor_id == dist_id,
+                Order.idempotency_key == idempotency_key,
+            ).first()
+            if existing:
+                return existing
+
+        customer = self.db.query(Customer).filter(
+            Customer.id == customer_id,
+            Customer.distributor_id == dist_id,
+            Customer.is_active == True,
+        ).first()
+        if not customer:
+            raise ValueError(f"Customer with ID {customer_id} does not exist in this distributor.")
+
+        warehouse = self.db.query(Warehouse).filter(
+            Warehouse.id == warehouse_id,
+            Warehouse.distributor_id == dist_id,
+            Warehouse.is_active == True,
+        ).first()
         if not warehouse:
-            raise ValueError(f"Warehouse with ID {warehouse_id} does not exist.")
+            raise ValueError(f"Warehouse with ID {warehouse_id} does not exist in this distributor.")
 
         # Compute order financial totals with strict Decimal pricing
         subtotal = Decimal("0.00")
@@ -70,9 +89,13 @@ class OrderService:
             if raw_qty <= 0:
                 raise ValueError("Quantity must be greater than zero.")
 
-            prod = self.db.query(Product).filter(Product.id == p_id, Product.is_active == True).first()
+            prod = self.db.query(Product).filter(
+                Product.id == p_id,
+                Product.distributor_id == dist_id,
+                Product.is_active == True,
+            ).first()
             if not prod:
-                raise ValueError(f"Product {p_id} not found.")
+                raise ValueError(f"Product {p_id} not found in this distributor.")
 
             # Calculate pack units and carton math using SKU-specific pack_size
             pack_units = it.get("pack_units", "PCS")
@@ -134,8 +157,9 @@ class OrderService:
 
         order_status = "PENDING_APPROVAL" if (requires_approval and not force_with_approval) else "CONFIRMED"
 
-        order_num = self.generate_order_number()
+        order_num = self.generate_order_number(dist_id)
         order = Order(
+            distributor_id=dist_id,
             order_number=order_num,
             customer_id=customer_id,
             warehouse_id=warehouse_id,
@@ -174,6 +198,7 @@ class OrderService:
         # If approval required, create version-bound ApprovalRequest
         if requires_approval and not force_with_approval:
             self.db.add(ApprovalRequest(
+                distributor_id=dist_id,
                 order_id=order.id,
                 customer_id=customer.id,
                 requested_by_id=user_id,
@@ -194,9 +219,10 @@ class OrderService:
 
             # Enqueue Tally XML sync
             tally_xml = generate_tally_sales_order_xml(order, customer, processed_items)
-            enqueue_tally_sync(self.db, order.id, tally_xml)
+            enqueue_tally_sync(self.db, order.id, tally_xml, distributor_id=dist_id)
 
         self.db.add(AuditLog(
+            distributor_id=dist_id,
             entity_type="ORDER",
             entity_id=order.id,
             action="SALES_ORDER_CREATED",
@@ -209,8 +235,16 @@ class OrderService:
         return order
 
     def cancel_sales_order(self, order_id: int, user_id: int, reason: Optional[str] = None) -> Order:
-        """Atomically cancel a sales order, release reserved stock, and reverse balance if confirmed."""
-        order = self.db.query(Order).filter(Order.id == order_id).first()
+        """Atomically cancel a sales order within distributor boundary."""
+        user = self.db.query(User).filter(User.id == user_id, User.is_active == True).first()
+        if not user:
+            raise ValueError(f"Active user with ID {user_id} does not exist.")
+        dist_id = self.distributor_id if self.distributor_id is not None else user.distributor_id
+
+        order = self.db.query(Order).filter(
+            Order.id == order_id,
+            Order.distributor_id == dist_id,
+        ).first()
         if not order:
             raise ValueError(f"Order {order_id} not found.")
         if order.status == "CANCELLED":
@@ -218,17 +252,13 @@ class OrderService:
         if order.status == "SYNCED":
             raise ValueError("Cannot cancel an order that has already been synced to Tally.")
 
-        user = self.db.query(User).filter(User.id == user_id, User.is_active == True).first()
-        if not user:
-            raise ValueError(f"Active user with ID {user_id} does not exist.")
-
         previous_status = order.status
         order.status = "CANCELLED"
         order.version += 1
 
-        # Release reserved stock
         for it in order.items:
             inv = self.db.query(Inventory).filter(
+                Inventory.distributor_id == dist_id,
                 Inventory.product_id == it.product_id,
                 Inventory.warehouse_id == order.warehouse_id
             ).with_for_update().first()
@@ -236,20 +266,22 @@ class OrderService:
                 inv.reserved = max(0, inv.reserved - it.quantity)
                 inv.version += 1
 
-        # Reverse customer outstanding balance if order was already CONFIRMED
         if previous_status == "CONFIRMED":
-            customer = self.db.query(Customer).filter(Customer.id == order.customer_id).first()
+            customer = self.db.query(Customer).filter(
+                Customer.id == order.customer_id,
+                Customer.distributor_id == dist_id,
+            ).first()
             if customer:
                 customer.outstanding_balance = max(Decimal("0.00"), customer.outstanding_balance - order.total_amount)
 
-        # Reject pending approval request if awaiting approval
         if order.approval_request and order.approval_request.status == "PENDING":
             order.approval_request.status = "REJECTED"
             order.approval_request.reviewed_by_id = user_id
-            order.approval_request.reviewed_at = datetime.utcnow()
+            order.approval_request.reviewed_at = datetime.now(timezone.utc)
             order.approval_request.owner_notes = reason or "Order cancelled"
 
         self.db.add(AuditLog(
+            distributor_id=dist_id,
             entity_type="ORDER",
             entity_id=order.id,
             action="SALES_ORDER_CANCELLED",

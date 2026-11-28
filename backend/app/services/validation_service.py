@@ -4,8 +4,9 @@ from sqlalchemy.orm import Session
 from app.models.models import Customer, Product, Warehouse, Inventory
 
 class ValidationService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, distributor_id: int = 1):
         self.db = db
+        self.distributor_id = distributor_id
 
     def check_stock(
         self,
@@ -16,35 +17,38 @@ class ValidationService:
         """
         Calculates available stock using:
         Available Stock = On-Hand − Reserved − Damaged − Blocked
-        Checks other warehouses if insufficient.
+        Checks other warehouses within the same distributor if insufficient.
         """
         inv = self.db.query(Inventory).filter(
+            Inventory.distributor_id == self.distributor_id,
             Inventory.product_id == product_id,
             Inventory.warehouse_id == warehouse_id
         ).first()
 
-        product = self.db.query(Product).filter(Product.id == product_id).first()
+        product = self.db.query(Product).filter(
+            Product.id == product_id,
+            Product.distributor_id == self.distributor_id,
+        ).first()
         sku = product.sku if product else f"PROD-{product_id}"
 
         on_hand = inv.on_hand if inv else 0
         reserved = inv.reserved if inv else 0
         damaged = inv.damaged if inv else 0
         blocked = inv.blocked if inv else 0
-        
-        # Strict formula
-        available = max(0, on_hand - reserved - damaged - blocked)
-        is_sufficient = available >= requested_qty
+
+        avail = max(0, on_hand - reserved - damaged - blocked)
+        is_sufficient = avail >= requested_qty
 
         alternative_warehouses = []
         if not is_sufficient:
-            # Query all other active warehouses for this product
             other_inventories = self.db.query(Inventory).filter(
+                Inventory.distributor_id == self.distributor_id,
                 Inventory.product_id == product_id,
                 Inventory.warehouse_id != warehouse_id
             ).all()
 
             for other_inv in other_inventories:
-                other_avail = max(0, other_inv.on_hand - other_inv.reserved - other_inv.damaged - other_inv.blocked)
+                other_avail = other_inv.available_stock
                 if other_avail > 0:
                     alternative_warehouses.append({
                         "warehouse_id": other_inv.warehouse_id,
@@ -57,7 +61,7 @@ class ValidationService:
             "product_id": product_id,
             "sku": sku,
             "requested_qty": requested_qty,
-            "available_stock": available,
+            "available_stock": avail,
             "on_hand": on_hand,
             "reserved": reserved,
             "damaged": damaged,
@@ -75,7 +79,10 @@ class ValidationService:
         Checks credit limit against current outstanding + order amount.
         Triggers approval request if breached.
         """
-        customer = self.db.query(Customer).filter(Customer.id == customer_id).first()
+        customer = self.db.query(Customer).filter(
+            Customer.id == customer_id,
+            Customer.distributor_id == self.distributor_id,
+        ).first()
         if not customer:
             return {
                 "customer_id": customer_id,

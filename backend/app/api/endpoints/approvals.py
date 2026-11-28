@@ -14,10 +14,12 @@ router = APIRouter(prefix="/approvals", tags=["approvals"])
 @router.get("", response_model=List[ApprovalRequestRead])
 def get_approvals(
     status: Optional[str] = None,
-    _user: User = Depends(require_roles("owner", "accountant")),
+    current_user: User = Depends(require_roles("owner", "accountant")),
     db: Session = Depends(get_db),
 ):
-    query = db.query(ApprovalRequest).order_by(ApprovalRequest.id.desc())
+    query = db.query(ApprovalRequest).filter(
+        ApprovalRequest.distributor_id == current_user.distributor_id
+    ).order_by(ApprovalRequest.id.desc())
     if status:
         query = query.filter(ApprovalRequest.status == status)
 
@@ -57,14 +59,20 @@ def process_approval_action(
     if not verify_pin(req.owner_pin, owner.pin_hash):
         raise HTTPException(status_code=401, detail="Invalid Owner Authorization PIN")
 
-    approval = db.query(ApprovalRequest).filter(ApprovalRequest.id == req.approval_id).first()
+    approval = db.query(ApprovalRequest).filter(
+        ApprovalRequest.id == req.approval_id,
+        ApprovalRequest.distributor_id == owner.distributor_id,
+    ).first()
     if not approval:
         raise HTTPException(status_code=404, detail="Approval request not found")
 
     if approval.status != "PENDING":
         raise HTTPException(status_code=400, detail=f"Request already processed ({approval.status})")
 
-    order = db.query(Order).filter(Order.id == approval.order_id).first()
+    order = db.query(Order).filter(
+        Order.id == approval.order_id,
+        Order.distributor_id == owner.distributor_id,
+    ).first()
     if not order:
         raise HTTPException(status_code=404, detail="Associated order not found")
 
@@ -104,9 +112,10 @@ def process_approval_action(
             for it in order.items
         ]
         tally_xml = generate_tally_sales_order_xml(order, customer, items_payload)
-        enqueue_tally_sync(db, order.id, tally_xml)
+        enqueue_tally_sync(db, order.id, tally_xml, distributor_id=owner.distributor_id)
 
         db.add(AuditLog(
+            distributor_id=owner.distributor_id,
             entity_type="APPROVAL",
             entity_id=approval.id,
             action="CREDIT_BREACH_APPROVED",
@@ -121,6 +130,7 @@ def process_approval_action(
         # Release reserved inventory
         for it in order.items:
             inv = db.query(Inventory).filter(
+                Inventory.distributor_id == owner.distributor_id,
                 Inventory.product_id == it.product_id,
                 Inventory.warehouse_id == order.warehouse_id
             ).with_for_update().first()
@@ -129,6 +139,7 @@ def process_approval_action(
                 inv.version += 1
 
         db.add(AuditLog(
+            distributor_id=owner.distributor_id,
             entity_type="APPROVAL",
             entity_id=approval.id,
             action="CREDIT_BREACH_REJECTED",

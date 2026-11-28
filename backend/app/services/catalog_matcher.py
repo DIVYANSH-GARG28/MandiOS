@@ -4,15 +4,19 @@ from rapidfuzz import fuzz, process
 from app.models.models import Customer, Product, Warehouse
 
 class CatalogMatcher:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, distributor_id: int = 1):
         self.db = db
+        self.distributor_id = distributor_id
 
     def match_customer(self, query_text: str, score_cutoff: float = 65.0) -> Tuple[Optional[Customer], List[Dict[str, Any]], float]:
         """
         Fuzzy match customer using name, aliases, and regional variants.
         Detects ambiguity (e.g. 'Sharma' matching both Sharma Traders & Sharma Electricals).
         """
-        customers = self.db.query(Customer).filter(Customer.is_active == True).all()
+        customers = self.db.query(Customer).filter(
+            Customer.distributor_id == self.distributor_id,
+            Customer.is_active == True,
+        ).all()
         if not customers:
             return None, [], 0.0
 
@@ -100,7 +104,10 @@ class CatalogMatcher:
         for unknown SKUs instead of guessing randomly.
         Returns: (matched_product, clarification_options, match_reason)
         """
-        base_query = self.db.query(Product).filter(Product.is_active == True)
+        base_query = self.db.query(Product).filter(
+            Product.distributor_id == self.distributor_id,
+            Product.is_active == True,
+        )
 
         # Direct exact SKU match first
         for token in query_text.upper().split():
@@ -199,16 +206,19 @@ class CatalogMatcher:
 
     def match_warehouse(self, code_or_name: Optional[str]) -> Optional[Warehouse]:
         """Resolve warehouse by code or name"""
+        base = self.db.query(Warehouse).filter(
+            Warehouse.distributor_id == self.distributor_id,
+            Warehouse.is_active == True,
+        )
         if not code_or_name:
-            # Default to Bawana godown if unspecified
-            return self.db.query(Warehouse).filter(Warehouse.code == "BAWANA").first()
-        
+            return base.filter(Warehouse.code == "BAWANA").first() or base.first()
+
         code_clean = code_or_name.strip().upper()
-        wh = self.db.query(Warehouse).filter(Warehouse.code == code_clean).first()
+        wh = base.filter(Warehouse.code == code_clean).first()
         if wh:
             return wh
-            
-        warehouses = self.db.query(Warehouse).filter(Warehouse.is_active == True).all()
+
+        warehouses = base.all()
         for w in warehouses:
             if fuzz.partial_ratio(w.name.lower(), code_or_name.lower()) >= 80:
                 return w

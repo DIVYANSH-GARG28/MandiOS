@@ -29,11 +29,12 @@ class CSVImportResult(BaseModel):
     errors: List[str]
 
 @router.get("/status")
-def get_onboarding_status(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    products_count = db.query(Product).count()
-    customers_count = db.query(Customer).count()
-    warehouses_count = db.query(Warehouse).count()
-    users_count = db.query(User).count()
+def get_onboarding_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    did = current_user.distributor_id
+    products_count = db.query(Product).filter(Product.distributor_id == did).count()
+    customers_count = db.query(Customer).filter(Customer.distributor_id == did).count()
+    warehouses_count = db.query(Warehouse).filter(Warehouse.distributor_id == did).count()
+    users_count = db.query(User).filter(User.distributor_id == did).count()
 
     is_setup_complete = products_count > 0 and customers_count > 0 and warehouses_count > 0
 
@@ -104,9 +105,10 @@ async def _read_csv_upload(file: UploadFile) -> csv.DictReader:
 @router.post("/import/products", response_model=CSVImportResult)
 async def import_products_csv(
     file: UploadFile = File(...),
-    _owner: User = Depends(require_roles("owner")),
+    owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
+    did = owner.distributor_id
     reader = await _read_csv_upload(file)
     errors = []
     imported = 0
@@ -124,13 +126,14 @@ async def import_products_csv(
             skipped += 1
             continue
 
-        existing = db.query(Product).filter(Product.sku == sku).first()
+        existing = db.query(Product).filter(Product.distributor_id == did, Product.sku == sku).first()
         if existing:
             skipped += 1
             continue
 
         try:
             prod = Product(
+                distributor_id=did,
                 sku=sku,
                 brand=brand,
                 category=(row.get("category") or "Lighting").strip(),
@@ -162,9 +165,10 @@ async def import_products_csv(
 @router.post("/import/customers", response_model=CSVImportResult)
 async def import_customers_csv(
     file: UploadFile = File(...),
-    _owner: User = Depends(require_roles("owner")),
+    owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
+    did = owner.distributor_id
     reader = await _read_csv_upload(file)
     errors = []
     imported = 0
@@ -182,13 +186,14 @@ async def import_customers_csv(
             skipped += 1
             continue
 
-        existing = db.query(Customer).filter(Customer.code == code).first()
+        existing = db.query(Customer).filter(Customer.distributor_id == did, Customer.code == code).first()
         if existing:
             skipped += 1
             continue
 
         try:
             cust = Customer(
+                distributor_id=did,
                 code=code,
                 name=name,
                 phone=phone,
@@ -219,9 +224,10 @@ async def import_customers_csv(
 @router.post("/import/inventory", response_model=CSVImportResult)
 async def import_inventory_csv(
     file: UploadFile = File(...),
-    _owner: User = Depends(require_roles("owner")),
+    owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
+    did = owner.distributor_id
     reader = await _read_csv_upload(file)
     errors = []
     imported = 0
@@ -233,8 +239,8 @@ async def import_inventory_csv(
         sku = (row.get("product_sku") or "").strip()
         wh_code = (row.get("warehouse_code") or "").strip()
 
-        prod = db.query(Product).filter(Product.sku == sku).first()
-        wh = db.query(Warehouse).filter(Warehouse.code == wh_code).first()
+        prod = db.query(Product).filter(Product.distributor_id == did, Product.sku == sku).first()
+        wh = db.query(Warehouse).filter(Warehouse.distributor_id == did, Warehouse.code == wh_code).first()
 
         if not prod:
             errors.append(f"Row {idx}: Product with SKU '{sku}' not found.")
@@ -250,6 +256,7 @@ async def import_inventory_csv(
         blocked = int(row.get("blocked", "0").strip() or "0")
 
         inv = db.query(Inventory).filter(
+            Inventory.distributor_id == did,
             Inventory.product_id == prod.id,
             Inventory.warehouse_id == wh.id
         ).first()
@@ -261,6 +268,7 @@ async def import_inventory_csv(
             inv.version += 1
         else:
             inv = Inventory(
+                distributor_id=did,
                 warehouse_id=wh.id,
                 product_id=prod.id,
                 on_hand=on_hand,
@@ -295,15 +303,18 @@ def load_sample_catalog(_owner: User = Depends(require_roles("owner")), db: Sess
 def reset_database_to_empty(owner: User = Depends(require_roles("owner")), db: Session = Depends(get_db)):
     if settings.APP_ENV == "production" or (settings.APP_ENV != "test" and not settings.ALLOW_DEMO_SEED):
         raise HTTPException(status_code=403, detail="Destructive demo reset is disabled in production.")
-    # Safely clear transactional/catalog data while preserving immutable AuditLog & users
-    db.query(OrderItem).delete()
-    db.query(TallyQueue).delete()
-    db.query(ApprovalRequest).delete()
-    db.query(Order).delete()
-    db.query(Inventory).delete()
-    db.query(Product).delete()
-    db.query(Customer).delete()
+    did = owner.distributor_id
+    # Safely clear transactional/catalog data for this tenant while preserving AuditLog & users
+    order_ids_sq = db.query(Order.id).filter(Order.distributor_id == did)
+    db.query(OrderItem).filter(OrderItem.order_id.in_(order_ids_sq)).delete(synchronize_session=False)
+    db.query(TallyQueue).filter(TallyQueue.distributor_id == did).delete(synchronize_session=False)
+    db.query(ApprovalRequest).filter(ApprovalRequest.distributor_id == did).delete(synchronize_session=False)
+    db.query(Order).filter(Order.distributor_id == did).delete(synchronize_session=False)
+    db.query(Inventory).filter(Inventory.distributor_id == did).delete(synchronize_session=False)
+    db.query(Product).filter(Product.distributor_id == did).delete(synchronize_session=False)
+    db.query(Customer).filter(Customer.distributor_id == did).delete(synchronize_session=False)
     db.add(AuditLog(
+        distributor_id=did,
         entity_type="SYSTEM",
         action="DEMO_DATA_RESET",
         user_id=owner.id,

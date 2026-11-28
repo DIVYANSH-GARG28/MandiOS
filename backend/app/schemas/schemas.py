@@ -11,6 +11,7 @@ class UserBase(BaseModel):
 
 class UserRead(UserBase):
     id: int
+    distributor_id: Optional[int] = None
     is_active: bool
 
     model_config = ConfigDict(from_attributes=True)

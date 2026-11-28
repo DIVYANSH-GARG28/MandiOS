@@ -15,7 +15,7 @@ from app.core.security import (
     revoke_session_token,
     verify_pin,
 )
-from app.models.models import AuditLog, User
+from app.models.models import AuditLog, Distributor, User
 from app.schemas.schemas import UserRead
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -25,18 +25,31 @@ _bearer = HTTPBearer(auto_error=False)
 class LoginRequest(BaseModel):
     username: str
     pin: str = Field(..., min_length=4, max_length=32)
+    distributor_code: Optional[str] = None
 
 
 class BootstrapOwnerRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     full_name: str = Field(..., min_length=2, max_length=100)
     pin: str = Field(..., min_length=4, max_length=32)
+    distributor_name: str = "Primary Wholesale Distributor"
+    distributor_code: str = "DELHI-NCR-01"
 
 
 @router.get("/users", response_model=List[UserRead])
-def get_public_user_directory(db: Session = Depends(get_db)):
+def get_public_user_directory(distributor_code: Optional[str] = None, db: Session = Depends(get_db)):
     """Non-sensitive active user directory for login selector (never exposes credentials)."""
-    return db.query(User).filter(User.is_active == True).all()
+    q = db.query(User).filter(User.is_active == True)
+    if distributor_code:
+        dist = db.query(Distributor).filter(Distributor.code == distributor_code.strip().upper()).first()
+        if not dist:
+            return []
+        q = q.filter(User.distributor_id == dist.id)
+    else:
+        first_dist = db.query(Distributor).order_by(Distributor.id.asc()).first()
+        if first_dist:
+            q = q.filter(User.distributor_id == first_dist.id)
+    return q.all()
 
 
 @router.post("/bootstrap-owner")
@@ -45,7 +58,14 @@ def bootstrap_first_owner(req: BootstrapOwnerRequest, db: Session = Depends(get_
     if db.query(User).count() > 0:
         raise HTTPException(status_code=403, detail="Bootstrap disabled: users already configured.")
 
+    dist = db.query(Distributor).filter(Distributor.code == req.distributor_code.strip().upper()).first()
+    if not dist:
+        dist = Distributor(code=req.distributor_code.strip().upper(), name=req.distributor_name.strip())
+        db.add(dist)
+        db.flush()
+
     owner = User(
+        distributor_id=dist.id,
         username=req.username.strip().lower(),
         full_name=req.full_name.strip(),
         role="owner",
@@ -55,6 +75,7 @@ def bootstrap_first_owner(req: BootstrapOwnerRequest, db: Session = Depends(get_
     db.flush()
     db.add(
         AuditLog(
+            distributor_id=dist.id,
             entity_type="AUTH",
             entity_id=owner.id,
             action="OWNER_BOOTSTRAPPED",
@@ -71,6 +92,7 @@ def bootstrap_first_owner(req: BootstrapOwnerRequest, db: Session = Depends(get_
         "expires_at": payload["exp"],
         "user": {
             "id": owner.id,
+            "distributor_id": owner.distributor_id,
             "username": owner.username,
             "full_name": owner.full_name,
             "role": owner.role,
@@ -82,17 +104,27 @@ def bootstrap_first_owner(req: BootstrapOwnerRequest, db: Session = Depends(get_
 def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
     client_ip = get_client_ip(request)
     username = req.username.strip().lower()
-    check_login_throttle(username, client_ip)
+    throttle_key = f"{req.distributor_code or 'default'}:{username}"
+    check_login_throttle(throttle_key, client_ip)
 
-    user = db.query(User).filter(User.username == username, User.is_active == True).first()
+    q = db.query(User).filter(User.username == username, User.is_active == True)
+    if req.distributor_code:
+        dist = db.query(Distributor).filter(Distributor.code == req.distributor_code.strip().upper(), Distributor.is_active == True).first()
+        if not dist:
+            record_login_failure(throttle_key, client_ip)
+            raise HTTPException(status_code=401, detail="Invalid distributor or credentials.")
+        q = q.filter(User.distributor_id == dist.id)
+
+    user = q.order_by(User.id.asc()).first()
     if not user or not verify_pin(req.pin, user.pin_hash):
-        record_login_failure(username, client_ip)
+        record_login_failure(throttle_key, client_ip)
         raise HTTPException(status_code=401, detail="Invalid username or PIN.")
 
-    clear_login_failures(username, client_ip)
+    clear_login_failures(throttle_key, client_ip)
     token, payload = create_session_token(user)
     db.add(
         AuditLog(
+            distributor_id=user.distributor_id,
             entity_type="AUTH",
             entity_id=user.id,
             action="USER_LOGIN",
@@ -107,6 +139,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         "expires_at": payload["exp"],
         "user": {
             "id": user.id,
+            "distributor_id": user.distributor_id,
             "username": user.username,
             "full_name": user.full_name,
             "role": user.role,
@@ -124,6 +157,7 @@ def logout(
         revoke_session_token(db, credentials.credentials)
     db.add(
         AuditLog(
+            distributor_id=current_user.distributor_id,
             entity_type="AUTH",
             entity_id=current_user.id,
             action="USER_LOGOUT",
@@ -141,6 +175,7 @@ def verify_current_session(current_user: User = Depends(get_current_user)):
         "valid": True,
         "user": {
             "id": current_user.id,
+            "distributor_id": current_user.distributor_id,
             "username": current_user.username,
             "full_name": current_user.full_name,
             "role": current_user.role,
