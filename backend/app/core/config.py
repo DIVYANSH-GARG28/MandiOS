@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     WHATSAPP_APP_SECRET: str = ""
     WHATSAPP_VERIFY_TOKEN: str = ""
 
+    # Built Frontend SPA Serving (set in all-in-one Docker / HF Spaces)
+    FRONTEND_DIST_DIR: str = ""
+
     model_config = ConfigDict(case_sensitive=True)
 
 

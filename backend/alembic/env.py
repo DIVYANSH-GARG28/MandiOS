@@ -23,7 +23,10 @@ from app.models.models import *  # import all models
 target_metadata = Base.metadata
 
 if os.environ.get("DATABASE_URL"):
-    config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"].replace("%", "%%"))
+    _env_url = os.environ["DATABASE_URL"].strip()
+    if _env_url.startswith("postgres://"):
+        _env_url = _env_url.replace("postgres://", "postgresql://", 1)
+    config.set_main_option("sqlalchemy.url", _env_url.replace("%", "%%"))
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:

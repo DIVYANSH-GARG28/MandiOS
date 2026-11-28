@@ -1,3 +1,13 @@
+---
+title: MandiFlow OS
+emoji: 🎙️
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # MandiFlow OS — Speak Naturally. Execute Reliably.
 ### Voice-First Wholesale Operations Execution Platform (Delhi NCR Electrical & Lighting Wholesalers)
 
@@ -41,6 +51,13 @@ start_windows.bat demo
 ```
 - **Web App**: `http://127.0.0.1:5173`
 - **FastAPI Docs**: `http://127.0.0.1:8000/docs`
+
+### Hugging Face Spaces (100% Free Docker CPU Basic: 2 vCPU / 16 GB RAM)
+The root [Dockerfile](Dockerfile), [docker-entrypoint.sh](docker-entrypoint.sh), and YAML metadata above are pre-configured for **Hugging Face Spaces (`sdk: docker`, port `7860`, non-root UID `1000`)**:
+1. Create a new Space on Hugging Face with **SDK: Docker** and **CPU basic (16 GB RAM, free)**.
+2. Connect/push this repository (`git push https://huggingface.co/spaces/<your-user>/<your-space> main`).
+3. **All-in-One Demo Mode (Zero config required):** Builds Vite `frontend/dist`, migrates SQLite at `/app/data/mandiflow.db`, seeds the demo catalog automatically, and serves both UI + `/api/v1` on port `7860` with zero CORS issues.
+4. **Optional Persistent DB / Split Frontend:** Set Space Variables/Secrets (`DATABASE_URL=postgresql://...` from Neon/Supabase, `APP_ENV=production`, `ALLOW_DEMO_SEED=false`, `SECRET_KEY=<32+ chars>`). Note that live localhost Tally Prime is unreachable from cloud hosting (`TALLY_SIMULATION_MODE=true`).
 
 ### Demo Credentials (Demo Mode Only)
 | Role | Username | PIN | Permissions |

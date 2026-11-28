@@ -43,10 +43,15 @@ test.describe('MandiFlow OS — Live Browser E2E Suite', () => {
     // Test ambiguous product clarification first
     await textInput.fill('Sharma Traders ke liye 10 Philips 18W panel light');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(page.getByRole('button', { name: /Cool White/i }).first()).toBeVisible();
+    await expect(page.getByText(/Warm White chahiye ya Cool White/i).first()).toBeVisible();
 
-    // Click Cool White clarification chip
-    await page.getByRole('button', { name: /Cool White/i }).first().click();
+    // Click Cool White clarification chip (excluding One-Click Demo Scenario button)
+    await page
+      .getByRole('button', { name: /Cool White/i })
+      .filter({ hasNotText: /Mandatory Demo Flow|Credit Limit Breach/i })
+      .first()
+      .click();
+    await expect(page.getByText(/STATE:\s*VALIDATED/i)).toBeVisible();
 
     // Say "Haan, confirm karo" -> speech alone MUST NOT execute order
     await textInput.fill('Haan, confirm karo');

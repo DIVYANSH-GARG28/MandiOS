@@ -82,3 +82,42 @@ def test_mf14_cli_mode_separation_and_backup_restore_drill(tmp_path):
         text=True,
     )
     assert r_unsafe.returncode != 0
+
+
+def test_mf14_spa_serving_and_hf_spaces_contract(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.core.config import settings
+    from app.main import app
+
+    fake_dist = tmp_path / "dist"
+    (fake_dist / "assets").mkdir(parents=True)
+    (fake_dist / "index.html").write_text("<html><body>MandiFlow SPA OK</body></html>", encoding="utf-8")
+    (fake_dist / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    monkeypatch.setattr(settings, "FRONTEND_DIST_DIR", str(fake_dist))
+    client = TestClient(app)
+
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert "MandiFlow SPA OK" in r_root.text
+
+    r_asset = client.get("/assets/app.js")
+    assert r_asset.status_code == 200
+    assert "console.log" in r_asset.text
+
+    r_health = client.get("/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["status"] == "ok"
+
+    # Unmatched /api routes must never return SPA HTML
+    r_api_404 = client.get("/api/v1/nonexistent-endpoint")
+    assert r_api_404.status_code == 404
+
+    dockerfile_text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "EXPOSE 7860" in dockerfile_text
+    assert "PORT=7860" in dockerfile_text
+    assert "useradd -m -u 1000 user" in dockerfile_text
+    assert "libgl1" in dockerfile_text
+    readme_head = (ROOT / "README.md").read_text(encoding="utf-8")[:250]
+    assert "sdk: docker" in readme_head
+    assert "app_port: 7860" in readme_head

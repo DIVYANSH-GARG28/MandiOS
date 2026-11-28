@@ -29,7 +29,7 @@ def upgrade() -> None:
             sa.Column('city', sa.String(length=80), nullable=True),
             sa.Column('state', sa.String(length=80), nullable=True),
             sa.Column('gstin', sa.String(length=20), nullable=True),
-            sa.Column('is_active', sa.Boolean(), nullable=False, server_default='1'),
+            sa.Column('is_active', sa.Boolean(), nullable=False, server_default=sa.true()),
             sa.Column('created_at', sa.DateTime(), nullable=True),
             sa.PrimaryKeyConstraint('id'),
         )
@@ -86,8 +86,15 @@ def upgrade() -> None:
     if 'ix_orders_order_number' in existing_indexes['orders'] and existing_indexes['orders']['ix_orders_order_number'].get('unique'):
         op.drop_index('ix_orders_order_number', table_name='orders')
         op.create_index('ix_orders_order_number', 'orders', ['order_number'], unique=False)
-    # Rebuild orders table via batch_alter_table to drop unnamed table-level unique constraint on idempotency_key
+    # Rebuild orders table via batch_alter_table to drop single-column unique constraint on idempotency_key
+    order_uqs = [
+        uc["name"]
+        for uc in inspector.get_unique_constraints("orders")
+        if uc.get("name") and uc.get("column_names") == ["idempotency_key"]
+    ]
     with op.batch_alter_table('orders') as batch_op:
+        for uq_name in order_uqs:
+            batch_op.drop_constraint(uq_name, type_='unique')
         batch_op.alter_column('idempotency_key', existing_type=sa.String(length=64), nullable=True)
         batch_op.create_unique_constraint('uq_distributor_order_number', ['distributor_id', 'order_number'])
         batch_op.create_unique_constraint('uq_distributor_idempotency_key', ['distributor_id', 'idempotency_key'])

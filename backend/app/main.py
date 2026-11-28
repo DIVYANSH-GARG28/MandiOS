@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from app.core.config import settings, validate_runtime_security
 from app.core.security import redact_sensitive
 from app.api.endpoints import auth, voice, orders, inventory, customers, approvals, tally, dashboard, settings as settings_endpoint, onboarding, intake, learning, telemetry
@@ -60,3 +61,27 @@ app.include_router(telemetry.router, prefix=settings.API_V1_STR)
 @app.get("/health")
 def health_check():
     return {"status": "ok", "app": settings.PROJECT_NAME, "version": settings.VERSION}
+
+
+def _resolve_frontend_dist() -> Path:
+    if settings.FRONTEND_DIST_DIR:
+        return Path(settings.FRONTEND_DIST_DIR).resolve()
+    return (Path(__file__).resolve().parent.parent.parent / "frontend" / "dist").resolve()
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_frontend_spa(full_path: str = ""):
+    if full_path.startswith("api/") or full_path in ("api", "docs", "redoc", "openapi.json", "health"):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    dist_dir = _resolve_frontend_dist()
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=404, detail="Frontend bundle not built")
+
+    if full_path:
+        candidate = (dist_dir / full_path).resolve()
+        if candidate.is_relative_to(dist_dir) and candidate.is_file():
+            return FileResponse(str(candidate))
+    return FileResponse(str(index_file))
