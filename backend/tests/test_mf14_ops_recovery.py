@@ -121,3 +121,33 @@ def test_mf14_spa_serving_and_hf_spaces_contract(tmp_path, monkeypatch):
     readme_head = (ROOT / "README.md").read_text(encoding="utf-8")[:250]
     assert "sdk: docker" in readme_head
     assert "app_port: 7860" in readme_head
+
+
+def test_mf14_ensure_initial_owner_and_postgres_url_normalization(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base, _normalize_db_url
+    from app.main import ensure_initial_owner
+    from app.models.models import Order, Product, User
+
+    # postgres:// is normalized cleanly to postgresql:// for SQLAlchemy 2.x + Neon/Supabase
+    assert _normalize_db_url("postgres://u:p@host:5432/db?sslmode=require").startswith("postgresql://")
+
+    empty_db = tmp_path / "empty_pilot.db"
+    eng = create_engine(f"sqlite:///{empty_db}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TempSession = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    monkeypatch.setattr("app.main.SessionLocal", TempSession)
+
+    ensure_initial_owner()
+
+    db = TempSession()
+    try:
+        users = db.query(User).all()
+        assert len(users) == 1
+        assert users[0].username == "owner"
+        assert users[0].role == "owner"
+        assert db.query(Product).count() == 0
+        assert db.query(Order).count() == 0
+    finally:
+        db.close()

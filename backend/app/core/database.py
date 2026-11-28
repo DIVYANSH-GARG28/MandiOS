@@ -15,14 +15,16 @@ def _normalize_db_url(raw_url: str) -> str:
 
 
 _db_url = _normalize_db_url(settings.DATABASE_URL)
+_is_sqlite = "sqlite" in _db_url
 
 engine = create_engine(
     _db_url,
-    connect_args={"check_same_thread": False} if "sqlite" in _db_url else {}
+    connect_args={"check_same_thread": False} if _is_sqlite else {},
+    **({} if _is_sqlite else {"pool_pre_ping": True, "pool_recycle": 300}),
 )
 
 # Enable WAL mode, synchronous NORMAL, and foreign keys for SQLite concurrency & durability
-if "sqlite" in _db_url:
+if _is_sqlite:
     @event.listens_for(engine, "connect")
     def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()

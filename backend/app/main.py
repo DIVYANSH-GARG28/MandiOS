@@ -1,20 +1,53 @@
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from app.core.config import settings, validate_runtime_security
-from app.core.security import redact_sensitive
+from app.core.database import SessionLocal
+from app.core.security import hash_pin, redact_sensitive
 from app.api.endpoints import auth, voice, orders, inventory, customers, approvals, tally, dashboard, settings as settings_endpoint, onboarding, intake, learning, telemetry
+from app.models.models import Distributor, User, Warehouse
 from app.seed_data import seed_database
+
+
+def ensure_initial_owner() -> None:
+    """Create a minimal owner account on an empty non-demo database so operators are never locked out."""
+    db = SessionLocal()
+    try:
+        if db.query(User).count() > 0:
+            return
+        dist = db.query(Distributor).first()
+        if not dist:
+            dist = Distributor(code="PILOT-01", name="Primary Wholesaler", city="Delhi NCR", state="Delhi")
+            db.add(dist)
+            db.flush()
+        if db.query(Warehouse).filter(Warehouse.distributor_id == dist.id).count() == 0:
+            db.add(Warehouse(distributor_id=dist.id, code="MAIN", name="Main Godown", city="Delhi", address="Delhi"))
+        owner_pin = os.environ.get("INITIAL_OWNER_PIN", "9999")
+        db.add(
+            User(
+                distributor_id=dist.id,
+                username="owner",
+                full_name="Business Owner",
+                role="owner",
+                pin_hash=hash_pin(owner_pin),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_runtime_security(settings)
-    # Only auto-seed in explicit development mode with ALLOW_DEMO_SEED enabled
-    if settings.APP_ENV == "development" and settings.ALLOW_DEMO_SEED:
-        seed_database()
+    if settings.APP_ENV != "test":
+        if settings.ALLOW_DEMO_SEED:
+            seed_database()
+        else:
+            ensure_initial_owner()
     yield
 
 
