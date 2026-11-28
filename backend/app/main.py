@@ -1,13 +1,24 @@
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.api.endpoints import auth, voice, orders, inventory, customers, approvals, tally, dashboard, settings as settings_endpoint, onboarding
 from app.seed_data import seed_database
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Only auto-seed in explicit development mode with ALLOW_DEMO_SEED enabled
+    if settings.APP_ENV == "development" and settings.ALLOW_DEMO_SEED:
+        seed_database()
+    yield
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
-    description="Voice-First Wholesale Sales-Order Execution Platform for Indian Electrical Wholesalers"
+    description="Voice-First Wholesale Sales-Order Execution Platform for Indian Electrical Wholesalers",
+    lifespan=lifespan,
 )
 
 # Enable CORS for React frontend (Vite dev runs on 5173, etc.)
@@ -31,10 +42,6 @@ app.include_router(dashboard.router, prefix=settings.API_V1_STR)
 app.include_router(settings_endpoint.router, prefix=settings.API_V1_STR)
 app.include_router(onboarding.router, prefix=settings.API_V1_STR)
 
-@app.on_event("startup")
-def startup_event():
-    # Ensure database is seeded on startup
-    seed_database()
 
 @app.get("/health")
 def health_check():

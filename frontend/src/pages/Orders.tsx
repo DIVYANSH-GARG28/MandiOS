@@ -1,19 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Search, Filter, ShoppingCart, Eye, Building, Calendar,
-  CreditCard, CheckCircle2, AlertCircle, RefreshCw, X, FileText
+  Search, Eye, RefreshCw, X, History
 } from 'lucide-react';
-import { Order } from '../types';
-import { fetchOrders, fetchOrderById } from '../services/api';
+import { Order, User } from '../types';
+import { fetchOrders, cancelOrder, fetchAuditLogs } from '../services/api';
 
-export const Orders: React.FC = () => {
+interface OrdersProps {
+  currentUser: User;
+  onOrdersUpdated?: () => void;
+}
+
+export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
 
-  const loadOrders = () => {
+  const loadOrders = useCallback(() => {
     setLoading(true);
     fetchOrders(statusFilter === 'ALL' ? undefined : statusFilter)
       .then(data => {
@@ -24,11 +31,33 @@ export const Orders: React.FC = () => {
         console.error(err);
         setLoading(false);
       });
-  };
+  }, [statusFilter]);
 
   useEffect(() => {
     loadOrders();
-  }, [statusFilter]);
+  }, [loadOrders]);
+
+  const handleCancelOrder = async (orderId: number) => {
+    setCancelError(null);
+    try {
+      const updated = await cancelOrder(orderId, currentUser.id, `Cancelled by ${currentUser.full_name}`);
+      setSelectedOrder(updated);
+      loadOrders();
+      onOrdersUpdated?.();
+    } catch (err: any) {
+      setCancelError(err.message || 'Failed to cancel order');
+    }
+  };
+
+  const handleOpenAudit = async () => {
+    try {
+      const logs = await fetchAuditLogs(50);
+      setAuditLogs(logs);
+      setShowAuditModal(true);
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const filteredOrders = orders.filter(o =>
     o.order_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -67,6 +96,14 @@ export const Orders: React.FC = () => {
               </button>
             ))}
           </div>
+
+          <button
+            onClick={handleOpenAudit}
+            className="px-3 py-2 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center space-x-1 transition-colors"
+          >
+            <History className="w-3.5 h-3.5 text-blue-600" />
+            <span>Audit History</span>
+          </button>
 
           <button
             onClick={loadOrders}
@@ -257,13 +294,64 @@ export const Orders: React.FC = () => {
               </div>
             )}
 
-            <div className="flex justify-end pt-2">
+            {cancelError && (
+              <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-bold">
+                {cancelError}
+              </div>
+            )}
+
+            <div className="flex justify-between items-center pt-2">
+              {(selectedOrder.status === 'CONFIRMED' || selectedOrder.status === 'PENDING_APPROVAL') ? (
+                <button
+                  onClick={() => handleCancelOrder(selectedOrder.id)}
+                  className="px-4 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-xs font-bold"
+                >
+                  Cancel Sales Order
+                </button>
+              ) : <div />}
               <button
-                onClick={() => setSelectedOrder(null)}
+                onClick={() => { setSelectedOrder(null); setCancelError(null); }}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-bold"
               >
                 Close Drawer
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full Audit Log Modal */}
+      {showAuditModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
+              <div className="flex items-center space-x-2">
+                <History className="w-4 h-4 text-blue-600" />
+                <span className="font-black text-slate-900 text-sm">Immutable Transaction Audit Trail</span>
+              </div>
+              <button
+                onClick={() => setShowAuditModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto divide-y divide-slate-100 text-xs">
+              {auditLogs.map(log => (
+                <div key={log.id} className="py-2.5 flex items-start justify-between gap-4">
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[10px]">{log.entity_type}</span>
+                      <span className="font-extrabold text-slate-900">{log.action}</span>
+                      <span className="text-slate-400">by {log.user_name}</span>
+                    </div>
+                    <p className="text-slate-600 mt-0.5">{log.details}</p>
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                    {new Date(log.timestamp).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
         </div>

@@ -3,7 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import ApprovalRequest, Order, User, Customer, AuditLog
+from app.models.models import ApprovalRequest, Order, User, Customer, AuditLog, Inventory
 from app.schemas.schemas import ApprovalRequestRead, ApprovalActionRequest
 from app.services.tally_service import generate_tally_sales_order_xml, enqueue_tally_sync
 
@@ -40,6 +40,9 @@ def get_approvals(status: Optional[str] = None, db: Session = Depends(get_db)):
 
 @router.post("/action")
 def process_approval_action(req: ApprovalActionRequest, db: Session = Depends(get_db)):
+    if req.action not in ("APPROVE", "REJECT"):
+        raise HTTPException(status_code=400, detail="Invalid action. Must be APPROVE or REJECT.")
+
     approval = db.query(ApprovalRequest).filter(ApprovalRequest.id == req.approval_id).first()
     if not approval:
         raise HTTPException(status_code=404, detail="Approval request not found")
@@ -48,13 +51,16 @@ def process_approval_action(req: ApprovalActionRequest, db: Session = Depends(ge
         raise HTTPException(status_code=400, detail=f"Request already processed ({approval.status})")
 
     # Authenticate Owner PIN
-    owner = db.query(User).filter(User.role == "owner", User.pin == req.owner_pin).first()
+    owner = db.query(User).filter(User.role == "owner", User.pin == req.owner_pin, User.is_active == True).first()
     if not owner:
         raise HTTPException(status_code=401, detail="Invalid Owner Authorization PIN")
 
     order = db.query(Order).filter(Order.id == approval.order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Associated order not found")
+
+    if order.status != "PENDING_APPROVAL":
+        raise HTTPException(status_code=400, detail=f"Order is not awaiting approval (status: {order.status})")
 
     # Version-bound optimistic concurrency check
     if approval.order_version != order.version:
@@ -71,8 +77,9 @@ def process_approval_action(req: ApprovalActionRequest, db: Session = Depends(ge
 
         # Update customer balance
         customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
-        if customer:
-            customer.outstanding_balance += order.total_amount
+        if not customer:
+            raise HTTPException(status_code=404, detail="Associated customer not found")
+        customer.outstanding_balance += order.total_amount
 
         # Enqueue Tally XML sync
         items_payload = [
@@ -107,7 +114,7 @@ def process_approval_action(req: ApprovalActionRequest, db: Session = Depends(ge
             inv = db.query(Inventory).filter(
                 Inventory.product_id == it.product_id,
                 Inventory.warehouse_id == order.warehouse_id
-            ).first()
+            ).with_for_update().first()
             if inv:
                 inv.reserved = max(0, inv.reserved - it.quantity)
                 inv.version += 1

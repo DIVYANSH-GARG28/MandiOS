@@ -1,9 +1,33 @@
 import {
   DashboardStats, Order, InventoryItem, Customer, ApprovalRequest,
-  TallyQueueItem, VoiceProcessResponse, OrderDraft, Warehouse, User, Product
+  TallyQueueItem, VoiceProcessResponse, OrderDraft, Warehouse, User
 } from '../types';
 
 const API_BASE = '/api/v1';
+
+export async function loginUser(username: string, pin: string): Promise<{ success: boolean; token: string; user: User }> {
+  const res = await fetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, pin })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Authentication failed' }));
+    throw new Error(err.detail || 'Authentication failed');
+  }
+  return res.json();
+}
+
+export async function verifySession(token: string): Promise<{ valid: boolean; user: User; exp: number }> {
+  const res = await fetch(`${API_BASE}/auth/verify`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Session expired' }));
+    throw new Error(err.detail || 'Session expired');
+  }
+  return res.json();
+}
 
 export async function fetchDashboardStats(): Promise<DashboardStats> {
   const res = await fetch(`${API_BASE}/dashboard/stats`);
@@ -65,6 +89,25 @@ export async function fetchOrders(status?: string, customerId?: number, warehous
 export async function fetchOrderById(id: number): Promise<Order> {
   const res = await fetch(`${API_BASE}/orders/${id}`);
   if (!res.ok) throw new Error(`Failed to fetch order #${id}`);
+  return res.json();
+}
+
+export async function cancelOrder(id: number, userId: number = 1, reason?: string): Promise<Order> {
+  const res = await fetch(`${API_BASE}/orders/${id}/cancel?user_id=${userId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to cancel order' }));
+    throw new Error(err.detail || 'Failed to cancel order');
+  }
+  return res.json();
+}
+
+export async function fetchAuditLogs(limit: number = 50): Promise<any[]> {
+  const res = await fetch(`${API_BASE}/orders/audit-logs?limit=${limit}`);
+  if (!res.ok) throw new Error('Failed to fetch audit logs');
   return res.json();
 }
 

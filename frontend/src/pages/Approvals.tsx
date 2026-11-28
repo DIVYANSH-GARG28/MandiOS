@@ -14,7 +14,7 @@ interface ApprovalsProps {
 export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCount }) => {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [ownerPin, setOwnerPin] = useState<string>('9999'); // Pre-fill owner demo PIN
+  const [ownerPin, setOwnerPin] = useState<string>('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 

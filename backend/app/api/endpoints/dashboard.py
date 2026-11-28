@@ -32,7 +32,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
     low_stock_count = 0
     low_stock_items = []
     for inv in inventories:
-        avail = max(0, inv.on_hand - inv.reserved - inv.damaged - inv.blocked)
+        avail = inv.available_stock
         if avail < inv.product.reorder_level:
             low_stock_count += 1
             if len(low_stock_items) < 5:
@@ -49,7 +49,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
     warehouse_stats = []
     for wh in warehouses:
         wh_invs = db.query(Inventory).filter(Inventory.warehouse_id == wh.id).all()
-        wh_avail = sum(max(0, i.on_hand - i.reserved - i.damaged - i.blocked) for i in wh_invs)
+        wh_avail = sum(i.available_stock for i in wh_invs)
         wh_orders = db.query(Order).filter(Order.warehouse_id == wh.id).count()
         warehouse_stats.append({
             "id": wh.id,

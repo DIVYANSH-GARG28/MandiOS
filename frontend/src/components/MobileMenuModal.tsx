@@ -1,15 +1,15 @@
 import React from 'react';
-import {
-  X, LayoutDashboard, Boxes, Users, ShieldCheck,
-  RefreshCw, Settings, FileSpreadsheet, LogOut, ChevronRight
-} from 'lucide-react';
+import { X, ChevronRight } from 'lucide-react';
 import { User } from '../types';
+import { Language } from '../services/i18n';
+import { getNavItems, ScreenId } from '../config/navigation';
 
 interface MobileMenuModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSelectTab: (tab: string) => void;
+  onSelectTab: (tab: ScreenId) => void;
   currentUser: User;
+  currentLang: Language;
   pendingApprovalsCount: number;
   pendingTallyCount: number;
 }
@@ -19,40 +19,13 @@ export const MobileMenuModal: React.FC<MobileMenuModalProps> = ({
   onClose,
   onSelectTab,
   currentUser,
+  currentLang,
   pendingApprovalsCount,
   pendingTallyCount,
 }) => {
   if (!isOpen) return null;
 
-  const isOwner = currentUser.role === 'owner';
-  const isAccountant = currentUser.role === 'accountant';
-
-  const menuItems = [
-    { id: 'inventory', label: 'Product Catalog & Inventory', sub: '100 SKUs & Balances', icon: Boxes },
-    { id: 'customers', label: 'Customer Dealer Accounts', sub: '20 Dealers & Balances', icon: Users },
-    ...(isOwner ? [{
-      id: 'approvals',
-      label: 'Owner Approvals',
-      sub: 'Credit Limit Exception Requests',
-      icon: ShieldCheck,
-      badge: pendingApprovalsCount
-    }] : []),
-    ...(isOwner || isAccountant ? [{
-      id: 'tally',
-      label: 'Tally XML Sync',
-      sub: 'Simulated Accounting Integration',
-      icon: RefreshCw,
-      badge: pendingTallyCount
-    }] : []),
-    ...(isOwner ? [{
-      id: 'onboarding',
-      label: 'CSV Data Setup & Import',
-      sub: 'Download Templates & Upload Data',
-      icon: FileSpreadsheet
-    }] : []),
-    { id: 'dashboard', label: 'Executive Dashboard', sub: 'Gross Revenue & Metrics', icon: LayoutDashboard },
-    { id: 'settings', label: 'Settings & Diagnostics', sub: 'Godowns, PINs, Web Speech', icon: Settings },
-  ];
+  const menuItems = getNavItems(currentUser, currentLang, pendingApprovalsCount, pendingTallyCount);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">

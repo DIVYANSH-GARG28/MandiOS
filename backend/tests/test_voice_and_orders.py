@@ -131,3 +131,205 @@ def test_order_creation_and_tally_queue(db):
     synced_item = process_tally_queue_item(db, tally_item.id, simulate_failure=False)
     assert synced_item.status == "SYNCED"
     assert synced_item.sync_timestamp is not None
+
+
+def test_clarification_voice_answer_and_correction(db):
+    voice_service = VoiceService(db)
+
+    # Step 1: Ambiguous CCT
+    res1 = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="Sharma Traders ke liye 50 Philips 18 watt panels ka order banao, Bawana godown se.",
+        user_id=1
+    ))
+    assert res1.step == "CLARIFICATION"
+
+    # Step 2: Answer "Cool White" via voice/text without restarting
+    res2 = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="Cool White",
+        existing_draft=res1.draft,
+        user_id=1
+    ))
+    assert res2.step == "VALIDATED"
+    assert res2.draft.items[0].sku == "PHIL-18W-CW-PNL"
+    assert res2.draft.items[0].quantity == 50
+
+    # Step 3: Quantity correction "50 nahi, 15 pieces" updates draft totals & re-validates
+    res3 = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="50 nahi, 15 pieces",
+        existing_draft=res2.draft,
+        user_id=1
+    ))
+    assert res3.step == "VALIDATED"
+    assert res3.draft.items[0].quantity == 15
+    assert res3.draft.subtotal == Decimal("3600.00")
+    assert "15 pieces available hain" in res3.speech_response
+
+
+def test_carton_conversion_and_missing_qty_and_unknown_sku(db):
+    voice_service = VoiceService(db)
+
+    # Carton math: Philips 18W panel pack_size=20 -> do carton = 40 pcs
+    res_carton = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="Sharma Traders ke liye do carton Philips 18 watt cool white panel ka order banao",
+        user_id=1
+    ))
+    assert res_carton.step == "VALIDATED"
+    assert res_carton.draft.items[0].quantity == 40
+    assert res_carton.draft.items[0].cartons == 2.0
+
+    # Missing quantity: must NOT treat "18 watt" as qty 18 or guess 50
+    res_no_qty = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="Sharma Traders ke liye Philips 18 watt cool white panel ka order banao",
+        user_id=1
+    ))
+    assert res_no_qty.step == "CLARIFICATION"
+    assert "Kitne pieces ya cartons" in res_no_qty.speech_response
+
+    # Unknown SKU: must NOT guess random LED product
+    res_unknown = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="Sharma Traders ke liye 10 Sony Bravia TV ka order banao",
+        user_id=1
+    ))
+    assert res_unknown.step == "FAILED"
+
+    # Background noise / unclear
+    res_noise = voice_service.process_voice_turn(VoiceProcessRequest(
+        text=".",
+        user_id=1
+    ))
+    assert res_noise.step == "FAILED"
+    assert "Awaaz clear nahi aayi" in res_noise.speech_response
+
+
+def test_ambiguous_customer_and_status_check(db):
+    voice_service = VoiceService(db)
+
+    # Ambiguous customer ("Sharma" matches Sharma Traders & Sharma Electricals)
+    res_cust = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="Sharma ke liye 10 Philips 18 watt cool white panel",
+        user_id=1
+    ))
+    assert res_cust.step == "CLARIFICATION"
+    labels = [c.label for c in res_cust.clarifications]
+    assert "Sharma Traders" in labels
+    assert "Sharma Electricals" in labels
+
+    # Order status check
+    res_status = voice_service.process_voice_turn(VoiceProcessRequest(
+        text="SO-2026-00001 ka status batao",
+        user_id=1
+    ))
+    assert res_status.intent == "STATUS_CHECK"
+    assert "SO-2026-00001" in res_status.speech_response
+
+
+def test_stock_bypass_prevention_idempotency_and_cancellation(db):
+    order_service = OrderService(db)
+    cust = db.query(Customer).filter(Customer.code == "CUST-001").first()
+    wh = db.query(Warehouse).filter(Warehouse.code == "BAWANA").first()
+    batten = db.query(Product).filter(Product.sku == "HAVL-36W-CW-BAT").first()
+    panel = db.query(Product).filter(Product.sku == "PHIL-18W-CW-PNL").first()
+
+    # Attempting to order 40 units where only 25 are available must fail
+    with pytest.raises(ValueError, match="Insufficient available stock"):
+        order_service.create_sales_order(
+            customer_id=cust.id,
+            warehouse_id=wh.id,
+            items=[{"product_id": batten.id, "quantity": 40, "pack_units": "PCS"}],
+            user_id=1,
+        )
+
+    # Idempotency check & atomic cancellation stock release
+    inv = db.query(Inventory).filter(Inventory.product_id == panel.id, Inventory.warehouse_id == wh.id).first()
+    reserved_start = inv.reserved
+    idem = "TEST-IDEM-KEY-UNIQUE-1"
+    o1 = order_service.create_sales_order(
+        customer_id=cust.id,
+        warehouse_id=wh.id,
+        items=[{"product_id": panel.id, "quantity": 5, "pack_units": "PCS"}],
+        user_id=1,
+        idempotency_key=idem,
+    )
+    o2 = order_service.create_sales_order(
+        customer_id=cust.id,
+        warehouse_id=wh.id,
+        items=[{"product_id": panel.id, "quantity": 5, "pack_units": "PCS"}],
+        user_id=1,
+        idempotency_key=idem,
+    )
+    assert o1.id == o2.id
+    db.refresh(inv)
+    assert inv.reserved == reserved_start + 5
+
+    # Cancel order -> releases reserved stock
+    cancelled = order_service.cancel_sales_order(o1.id, user_id=1, reason="Test cancel")
+    assert cancelled.status == "CANCELLED"
+    db.refresh(inv)
+    assert inv.reserved == reserved_start
+
+
+def test_approval_reject_and_auth_session_expiry(db):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.api.endpoints.auth import create_session_token
+    from app.models.models import User
+
+    client = TestClient(app)
+
+    # 1. Create an order that breaches Sharma Electricals credit limit (CUST-002)
+    cust = db.query(Customer).filter(Customer.code == "CUST-002").first()
+    wh = db.query(Warehouse).filter(Warehouse.code == "BAWANA").first()
+    panel = db.query(Product).filter(Product.sku == "PHIL-18W-CW-PNL").first()
+    inv = db.query(Inventory).filter(Inventory.product_id == panel.id, Inventory.warehouse_id == wh.id).first()
+    reserved_before = inv.reserved
+
+    res_order = client.post("/api/v1/orders?user_id=1", json={
+        "customer_id": cust.id,
+        "warehouse_id": wh.id,
+        "items": [{
+            "product_id": panel.id,
+            "quantity": 50,
+            "pack_units": "PCS",
+            "unit_price": "240.00",
+            "total_price": "12000.00",
+            "gst_amount": "2160.00"
+        }]
+    })
+    assert res_order.status_code == 200
+    order_data = res_order.json()
+    assert order_data["status"] == "PENDING_APPROVAL"
+
+    # Find pending approval
+    approvals = client.get("/api/v1/approvals?status=PENDING").json()
+    target_appr = next(a for a in approvals if a["order_id"] == order_data["id"])
+
+    # Wrong PIN rejected with 401
+    bad_pin = client.post("/api/v1/approvals/action", json={
+        "approval_id": target_appr["id"],
+        "action": "REJECT",
+        "owner_pin": "0000"
+    })
+    assert bad_pin.status_code == 401
+
+    # Valid Owner PIN rejects and releases reserved inventory (tests fixed Inventory import!)
+    good_reject = client.post("/api/v1/approvals/action", json={
+        "approval_id": target_appr["id"],
+        "action": "REJECT",
+        "owner_pin": "9999",
+        "notes": "Over limit"
+    })
+    assert good_reject.status_code == 200
+    assert good_reject.json()["order_status"] == "CANCELLED"
+    db.refresh(inv)
+    assert inv.reserved == reserved_before
+
+    # 2. Auth login + expired session check
+    login_res = client.post("/api/v1/auth/login", json={"username": "owner", "pin": "9999"})
+    assert login_res.status_code == 200
+    token = login_res.json()["token"]
+    assert client.get("/api/v1/auth/verify", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+    owner_user = db.query(User).filter(User.username == "owner").first()
+    expired_token = create_session_token(owner_user, expires_in_seconds=-10)
+    expired_res = client.get("/api/v1/auth/verify", headers={"Authorization": f"Bearer {expired_token}"})
+    assert expired_res.status_code == 401

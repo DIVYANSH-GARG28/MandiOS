@@ -89,16 +89,19 @@ def download_inventory_template():
         headers={"Content-Disposition": "attachment; filename=inventory_template.csv"}
     )
 
-# 2. Upload and Process CSVs
-@router.post("/import/products", response_model=CSVImportResult)
-async def import_products_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def _read_csv_upload(file: UploadFile) -> csv.DictReader:
     content = await file.read()
     try:
         decoded = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         decoded = content.decode("latin-1")
+    return csv.DictReader(io.StringIO(decoded))
 
-    reader = csv.DictReader(io.StringIO(decoded))
+
+# 2. Upload and Process CSVs
+@router.post("/import/products", response_model=CSVImportResult)
+async def import_products_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    reader = await _read_csv_upload(file)
     errors = []
     imported = 0
     skipped = 0
@@ -152,13 +155,7 @@ async def import_products_csv(file: UploadFile = File(...), db: Session = Depend
 
 @router.post("/import/customers", response_model=CSVImportResult)
 async def import_customers_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    content = await file.read()
-    try:
-        decoded = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        decoded = content.decode("latin-1")
-
-    reader = csv.DictReader(io.StringIO(decoded))
+    reader = await _read_csv_upload(file)
     errors = []
     imported = 0
     skipped = 0
@@ -211,13 +208,7 @@ async def import_customers_csv(file: UploadFile = File(...), db: Session = Depen
 
 @router.post("/import/inventory", response_model=CSVImportResult)
 async def import_inventory_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    content = await file.read()
-    try:
-        decoded = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        decoded = content.decode("latin-1")
-
-    reader = csv.DictReader(io.StringIO(decoded))
+    reader = await _read_csv_upload(file)
     errors = []
     imported = 0
     skipped = 0

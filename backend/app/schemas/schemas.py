@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional, Any, Dict
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # User Schemas
 class UserBase(BaseModel):
@@ -13,8 +13,7 @@ class UserRead(UserBase):
     id: int
     is_active: bool
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Warehouse Schemas
 class WarehouseRead(BaseModel):
@@ -27,8 +26,7 @@ class WarehouseRead(BaseModel):
     contact_person: Optional[str] = None
     is_active: bool
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Customer Schemas
 class CustomerBase(BaseModel):
@@ -49,8 +47,7 @@ class CustomerRead(CustomerBase):
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Product Schemas
 class ProductBase(BaseModel):
@@ -71,8 +68,7 @@ class ProductRead(ProductBase):
     aliases: Optional[str] = None
     is_active: bool
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Inventory Schemas
 class InventoryRead(BaseModel):
@@ -89,8 +85,7 @@ class InventoryRead(BaseModel):
     available_stock: int
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Order Item Schemas
 class OrderItemBase(BaseModel):
@@ -109,17 +104,17 @@ class OrderItemRead(OrderItemBase):
     product_name: Optional[str] = None
     product_brand: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Order Schemas
 class OrderDraftItem(BaseModel):
     product_id: Optional[int] = None
     sku: Optional[str] = None
     brand: Optional[str] = None
+    category: Optional[str] = None
     wattage: Optional[int] = None
     color_cct: Optional[str] = None
-    quantity: int = 1
+    quantity: int = 0
     pack_units: str = "PCS"  # PCS or CARTON
     cartons: Optional[float] = None
     unit_price: Decimal = Decimal("0.00")
@@ -170,8 +165,7 @@ class OrderRead(BaseModel):
     items: List[OrderItemRead] = []
     tally_status: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Approval Schemas
 class ApprovalRequestRead(BaseModel):
@@ -192,8 +186,7 @@ class ApprovalRequestRead(BaseModel):
     reviewed_at: Optional[datetime] = None
     requested_by_name: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class ApprovalActionRequest(BaseModel):
     approval_id: int
@@ -214,8 +207,7 @@ class TallyQueueRead(BaseModel):
     sync_timestamp: Optional[datetime] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Audit Log Schema
 class AuditLogRead(BaseModel):
@@ -227,8 +219,7 @@ class AuditLogRead(BaseModel):
     details: Optional[str] = None
     timestamp: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # Voice UX Schemas
 class ClarificationOption(BaseModel):

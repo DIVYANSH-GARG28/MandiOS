@@ -31,10 +31,8 @@ def get_inventory(
         query = query.filter(Product.category.ilike(f"%{category}%"))
 
     items = query.all()
-    results = []
-    for inv in items:
-        avail = max(0, inv.on_hand - inv.reserved - inv.damaged - inv.blocked)
-        results.append(InventoryRead(
+    return [
+        InventoryRead(
             id=inv.id,
             warehouse_id=inv.warehouse_id,
             warehouse_name=inv.warehouse.name,
@@ -45,10 +43,11 @@ def get_inventory(
             reserved=inv.reserved,
             damaged=inv.damaged,
             blocked=inv.blocked,
-            available_stock=avail,
-            updated_at=inv.updated_at
-        ))
-    return results
+            available_stock=inv.available_stock,
+            updated_at=inv.updated_at,
+        )
+        for inv in items
+    ]
 
 @router.get("/products", response_model=List[ProductRead])
 def get_products(db: Session = Depends(get_db)):

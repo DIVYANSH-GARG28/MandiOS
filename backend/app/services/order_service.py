@@ -1,17 +1,28 @@
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Any, List, Optional
+from sqlalchemy import func
 from sqlalchemy.orm import Session
-from app.models.models import Order, OrderItem, Inventory, Customer, Product, ApprovalRequest, AuditLog, User
+from app.models.models import Order, OrderItem, Inventory, Customer, Product, Warehouse, ApprovalRequest, AuditLog, User
 from app.services.tally_service import generate_tally_sales_order_xml, enqueue_tally_sync
+
+TWO_PLACES = Decimal("0.01")
+
+
+def _q2(val: Decimal) -> Decimal:
+    return val.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
 
 class OrderService:
     def __init__(self, db: Session):
         self.db = db
 
     def generate_order_number(self) -> str:
-        count = self.db.query(Order).count() + 1
-        return f"SO-2026-{count:05d}"
+        max_id = self.db.query(func.max(Order.id)).scalar() or 0
+        next_num = max_id + 1
+        while self.db.query(Order).filter(Order.order_number == f"SO-2026-{next_num:05d}").first():
+            next_num += 1
+        return f"SO-2026-{next_num:05d}"
 
     def create_sales_order(
         self,
@@ -24,8 +35,8 @@ class OrderService:
         force_with_approval: bool = False
     ) -> Order:
         """
-        Atomically reserves stock, creates sales order, enqueues Tally sync,
-        and logs audit trail.
+        Atomically validates stock, reserves inventory, creates sales order,
+        enqueues Tally sync (when confirmed), and logs audit trail.
         """
         # Idempotency check
         if idempotency_key:
@@ -33,33 +44,56 @@ class OrderService:
             if existing:
                 return existing
 
-        customer = self.db.query(Customer).filter(Customer.id == customer_id).first()
+        if not items:
+            raise ValueError("Order must contain at least one item.")
+
+        user = self.db.query(User).filter(User.id == user_id, User.is_active == True).first()
+        if not user:
+            raise ValueError(f"Active user with ID {user_id} does not exist.")
+
+        customer = self.db.query(Customer).filter(Customer.id == customer_id, Customer.is_active == True).first()
         if not customer:
             raise ValueError(f"Customer with ID {customer_id} does not exist.")
 
-        # Compute order financial totals
+        warehouse = self.db.query(Warehouse).filter(Warehouse.id == warehouse_id, Warehouse.is_active == True).first()
+        if not warehouse:
+            raise ValueError(f"Warehouse with ID {warehouse_id} does not exist.")
+
+        # Compute order financial totals with strict Decimal pricing
         subtotal = Decimal("0.00")
         gst_total = Decimal("0.00")
         processed_items = []
 
         for it in items:
             p_id = it["product_id"]
-            qty = int(it["quantity"])
-            prod = self.db.query(Product).filter(Product.id == p_id).first()
+            raw_qty = int(it["quantity"])
+            if raw_qty <= 0:
+                raise ValueError("Quantity must be greater than zero.")
+
+            prod = self.db.query(Product).filter(Product.id == p_id, Product.is_active == True).first()
             if not prod:
                 raise ValueError(f"Product {p_id} not found.")
 
-            # Calculate pack units and carton math
+            # Calculate pack units and carton math using SKU-specific pack_size
             pack_units = it.get("pack_units", "PCS")
-            cartons = it.get("cartons")
-            if pack_units == "CARTON" and not cartons:
-                cartons = qty / prod.pack_size
-            elif pack_units == "CARTON" and cartons:
-                qty = int(cartons * prod.pack_size)
+            raw_cartons = it.get("cartons")
+            if pack_units == "CARTON":
+                if raw_cartons is not None:
+                    cartons = _q2(Decimal(str(raw_cartons)))
+                    qty = int(cartons * prod.pack_size)
+                else:
+                    qty = raw_qty
+                    cartons = _q2(Decimal(qty) / Decimal(prod.pack_size))
+            else:
+                qty = raw_qty
+                cartons = _q2(Decimal(str(raw_cartons))) if raw_cartons is not None else None
 
-            unit_price = Decimal(str(it.get("unit_price") or prod.base_price))
-            item_total = unit_price * qty
-            item_gst = (item_total * prod.gst_rate) / Decimal("100.00")
+            if qty <= 0:
+                raise ValueError("Resolved piece quantity must be greater than zero.")
+
+            unit_price = _q2(Decimal(str(it.get("unit_price") or prod.base_price)))
+            item_total = _q2(unit_price * qty)
+            item_gst = _q2((item_total * prod.gst_rate) / Decimal("100.00"))
 
             subtotal += item_total
             gst_total += item_gst
@@ -75,7 +109,23 @@ class OrderService:
                 "notes": it.get("notes")
             })
 
-        total_amount = subtotal + gst_total
+        total_amount = _q2(subtotal + gst_total)
+
+        # Atomic stock check & reservation (never bypass stock validation)
+        inventory_updates = []
+        for it in processed_items:
+            inv = self.db.query(Inventory).filter(
+                Inventory.product_id == it["product"].id,
+                Inventory.warehouse_id == warehouse_id
+            ).with_for_update().first()
+
+            available = inv.available_stock if inv else 0
+            if available < it["quantity"]:
+                raise ValueError(
+                    f"Insufficient available stock for {it['product'].sku} in {warehouse.name}: "
+                    f"requested {it['quantity']} pcs, available {available} pcs."
+                )
+            inventory_updates.append((inv, it["quantity"]))
 
         # Credit limit check
         projected_balance = customer.outstanding_balance + total_amount
@@ -84,7 +134,6 @@ class OrderService:
 
         order_status = "PENDING_APPROVAL" if (requires_approval and not force_with_approval) else "CONFIRMED"
 
-        # Atomic reservation transaction
         order_num = self.generate_order_number()
         order = Order(
             order_number=order_num,
@@ -105,9 +154,8 @@ class OrderService:
         self.db.add(order)
         self.db.flush()
 
-        # Add order items and reserve inventory atomically
         for it in processed_items:
-            order_item = OrderItem(
+            self.db.add(OrderItem(
                 order_id=order.id,
                 product_id=it["product"].id,
                 quantity=it["quantity"],
@@ -117,34 +165,15 @@ class OrderService:
                 total_price=it["total_price"],
                 gst_amount=it["gst_amount"],
                 notes=it["notes"]
-            )
-            self.db.add(order_item)
+            ))
 
-            # Atomic inventory reservation
-            inv = self.db.query(Inventory).filter(
-                Inventory.product_id == it["product"].id,
-                Inventory.warehouse_id == warehouse_id
-            ).with_for_update().first()
-
-            if not inv:
-                # Create inventory row if doesn't exist
-                inv = Inventory(
-                    warehouse_id=warehouse_id,
-                    product_id=it["product"].id,
-                    on_hand=0,
-                    reserved=it["quantity"],
-                    damaged=0,
-                    blocked=0,
-                    version=1
-                )
-                self.db.add(inv)
-            else:
-                inv.reserved += it["quantity"]
-                inv.version += 1
+        for inv, qty in inventory_updates:
+            inv.reserved += qty
+            inv.version += 1
 
         # If approval required, create version-bound ApprovalRequest
         if requires_approval and not force_with_approval:
-            approval = ApprovalRequest(
+            self.db.add(ApprovalRequest(
                 order_id=order.id,
                 customer_id=customer.id,
                 requested_by_id=user_id,
@@ -158,8 +187,7 @@ class OrderService:
                     f"₹{projected_balance:,.2f}, breaching credit limit of ₹{customer.credit_limit:,.2f}."
                 ),
                 order_version=order.version
-            )
-            self.db.add(approval)
+            ))
         else:
             # Update customer balance on confirmation
             customer.outstanding_balance += total_amount
@@ -168,15 +196,66 @@ class OrderService:
             tally_xml = generate_tally_sales_order_xml(order, customer, processed_items)
             enqueue_tally_sync(self.db, order.id, tally_xml)
 
-        # Audit Log
-        audit = AuditLog(
+        self.db.add(AuditLog(
             entity_type="ORDER",
             entity_id=order.id,
             action="SALES_ORDER_CREATED",
             user_id=user_id,
             details=f"Order {order.order_number} created with status {order.status}. Total: ₹{total_amount:,.2f}"
-        )
-        self.db.add(audit)
+        ))
+
+        self.db.commit()
+        self.db.refresh(order)
+        return order
+
+    def cancel_sales_order(self, order_id: int, user_id: int, reason: Optional[str] = None) -> Order:
+        """Atomically cancel a sales order, release reserved stock, and reverse balance if confirmed."""
+        order = self.db.query(Order).filter(Order.id == order_id).first()
+        if not order:
+            raise ValueError(f"Order {order_id} not found.")
+        if order.status == "CANCELLED":
+            return order
+        if order.status == "SYNCED":
+            raise ValueError("Cannot cancel an order that has already been synced to Tally.")
+
+        user = self.db.query(User).filter(User.id == user_id, User.is_active == True).first()
+        if not user:
+            raise ValueError(f"Active user with ID {user_id} does not exist.")
+
+        previous_status = order.status
+        order.status = "CANCELLED"
+        order.version += 1
+
+        # Release reserved stock
+        for it in order.items:
+            inv = self.db.query(Inventory).filter(
+                Inventory.product_id == it.product_id,
+                Inventory.warehouse_id == order.warehouse_id
+            ).with_for_update().first()
+            if inv:
+                inv.reserved = max(0, inv.reserved - it.quantity)
+                inv.version += 1
+
+        # Reverse customer outstanding balance if order was already CONFIRMED
+        if previous_status == "CONFIRMED":
+            customer = self.db.query(Customer).filter(Customer.id == order.customer_id).first()
+            if customer:
+                customer.outstanding_balance = max(Decimal("0.00"), customer.outstanding_balance - order.total_amount)
+
+        # Reject pending approval request if awaiting approval
+        if order.approval_request and order.approval_request.status == "PENDING":
+            order.approval_request.status = "REJECTED"
+            order.approval_request.reviewed_by_id = user_id
+            order.approval_request.reviewed_at = datetime.utcnow()
+            order.approval_request.owner_notes = reason or "Order cancelled"
+
+        self.db.add(AuditLog(
+            entity_type="ORDER",
+            entity_id=order.id,
+            action="SALES_ORDER_CANCELLED",
+            user_id=user_id,
+            details=f"Order {order.order_number} cancelled from {previous_status}. Reason: {reason or 'Operator request'}"
+        ))
 
         self.db.commit()
         self.db.refresh(order)

@@ -1,15 +1,15 @@
 import React from 'react';
 import {
-  Mic, LayoutDashboard, ShoppingCart, Boxes, Users,
-  ShieldCheck, RefreshCw, Settings, Building2, UserCircle,
-  Home, FileSpreadsheet, Menu, HelpCircle
+  Mic, ShoppingCart, Boxes, Building2, UserCircle,
+  LayoutDashboard, Menu, HelpCircle
 } from 'lucide-react';
 import { User, Warehouse } from '../types';
-import { Language, translations } from '../services/i18n';
+import { Language } from '../services/i18n';
+import { getNavItems, ScreenId } from '../config/navigation';
 
 interface NavigationProps {
-  currentTab: string;
-  onTabChange: (tab: string) => void;
+  currentTab: ScreenId;
+  onTabChange: (tab: ScreenId | 'menu') => void;
   currentUser: User;
   onUserChange: (user: User) => void;
   allUsers: User[];
@@ -38,32 +38,14 @@ export const Navigation: React.FC<NavigationProps> = ({
   onLangChange,
   onOpenHelp,
 }) => {
-  const t = translations[currentLang];
+  const desktopTabs = getNavItems(currentUser, currentLang, pendingApprovalsCount, pendingTallyCount);
 
-  // Role-based visibility
-  const isOwner = currentUser.role === 'owner';
-  const isAccountant = currentUser.role === 'accountant';
-
-  const desktopTabs = [
-    { id: 'home', label: 'Home', icon: Home },
-    { id: 'voice', label: t.naya_order, icon: Mic, highlight: true },
-    { id: 'stock', label: t.stock_dekho, icon: Boxes },
-    { id: 'orders', label: t.mere_orders, icon: ShoppingCart },
-    { id: 'inventory', label: 'Catalog', icon: Boxes },
-    { id: 'customers', label: 'Customers', icon: Users },
-    ...(isOwner ? [{ id: 'approvals', label: 'Approvals', icon: ShieldCheck, badge: pendingApprovalsCount }] : []),
-    ...(isOwner || isAccountant ? [{ id: 'tally', label: 'Tally Sync', icon: RefreshCw, badge: pendingTallyCount }] : []),
-    ...(isOwner ? [{ id: 'onboarding', label: 'CSV Setup', icon: FileSpreadsheet }] : []),
-    { id: 'dashboard', label: 'Analytics', icon: LayoutDashboard },
-    { id: 'settings', label: 'Settings', icon: Settings },
-  ];
-
-  const mobileBottomTabs = [
-    { id: 'home', label: 'Home', icon: Home },
+  const mobileBottomTabs: Array<{ id: ScreenId | 'menu'; label: string; icon: typeof Mic; highlight?: boolean; badge?: number }> = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'voice', label: 'Order', icon: Mic, highlight: true },
-    { id: 'stock', label: 'Stock', icon: Boxes },
+    { id: 'inventory', label: 'Stock', icon: Boxes },
     { id: 'orders', label: 'Orders', icon: ShoppingCart },
-    { id: 'menu', label: 'Menu', icon: Menu, badge: pendingApprovalsCount },
+    { id: 'menu', label: 'More', icon: Menu, badge: pendingApprovalsCount + pendingTallyCount },
   ];
 
   return (
@@ -73,7 +55,7 @@ export const Navigation: React.FC<NavigationProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             {/* Logo */}
-            <div className="flex items-center space-x-2.5 cursor-pointer" onClick={() => onTabChange('home')}>
+            <div className="flex items-center space-x-2.5 cursor-pointer" onClick={() => onTabChange('dashboard')}>
               <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white font-bold shadow-md shadow-blue-500/20">
                 <Mic className="w-5 h-5" />
               </div>

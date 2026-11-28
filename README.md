@@ -129,24 +129,22 @@ The **CSV Setup & Onboarding Wizard** includes drag-and-drop file upload, row-by
 
 ---
 
-## 🏛️ Working Functional Screens
+## 🏛️ Working Functional Screens (8 Screens)
 
-1. **Operator Home**: Mobile-first home with 3 primary action cards, active godown pill, language switcher, recent orders, and 1-minute guided walkthrough.
-2. **Voice Order Workspace**: Dictation hub, Wispr Flow focus mode, entity cards, interactive clarification buttons, stock/credit validation badges, and physical confirm controls.
-3. **Stock Dekho (Check Stock)**: Mobile product search with large available quantity display and one-tap *"Order Banao"* button.
-4. **Orders Register**: Sales orders list with status filters, carton details, and original captured voice transcripts.
-5. **Product Catalog**: 100 lighting SKUs across Bawana, Bhagirath Palace, and Noida with live available stock.
-6. **Customer Registry**: 20 verified Delhi NCR dealers with credit limits, current outstanding balances, and credit utilization bars.
-7. **Owner Approvals**: Owner-only authorization terminal with breach amount highlights and PIN authorization.
-8. **Tally Prime Sync (Simulated)**: Durable XML export queue, full XML envelope inspection, retry mechanisms, and reconciliation analytics.
-9. **CSV Setup & Onboarding**: Template downloads, file uploads, sample catalog loader, and clean database reset.
-10. **Settings & Diagnostics**: Godowns configuration, user account switcher, and Web Speech API diagnostics.
+1. **Dashboard**: Responsive operator & executive overview with quick touch actions, live KPI cards, Recharts godown chart, low-stock alerts, recent orders, and live audit trail.
+2. **Voice Workspace**: Dictation hub, Wispr Flow focus mode, editable transcript, entity cards, interactive clarification buttons, stock/credit validation badges, partial/alt-godown actions, and physical confirm controls.
+3. **Orders**: Sales orders register with status filters, carton details, captured voice transcripts, order cancellation, and full immutable audit history.
+4. **Inventory**: 100 lighting SKUs across Bawana, Bhagirath Palace, and Noida with responsive mobile cards + desktop table, `Available = On-Hand − Reserved − Damaged − Blocked` breakdown, stock adjustment, and one-tap *"Order Banao"*.
+5. **Customers**: 20 verified Delhi NCR dealers with credit limits, current outstanding balances, and credit utilization bars.
+6. **Approvals**: Owner-only authorization terminal with breach amount highlights and PIN authentication (`9999`).
+7. **Tally Sync (Simulated)**: Durable XML export queue, full XML envelope inspection, retry mechanisms, simulated failure toggle, and reconciliation analytics.
+8. **Settings**: Active godowns, role PIN login & session verification, Web Speech API diagnostics, and CSV setup/import/reset.
 
 ---
 
-## 🚀 Windows Startup & Local Execution
+## 🚀 Startup & Local Execution
 
-### One-Click Startup
+### Windows One-Click Startup
 Double-click `start_all.bat` or run in PowerShell:
 ```powershell
 .\start_all.ps1
@@ -155,16 +153,16 @@ Double-click `start_all.bat` or run in PowerShell:
 ### Manual Commands
 
 #### 1. Backend API (FastAPI)
-```powershell
-cd d:\scaler\backend
-.\.venv\Scripts\activate
+```bash
+cd backend
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 Swagger API Documentation: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 
 #### 2. Frontend (React + Vite + Tailwind)
-```powershell
-cd d:\scaler\frontend
+```bash
+cd frontend
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 Application URL: [http://127.0.0.1:5173](http://127.0.0.1:5173)
@@ -174,18 +172,19 @@ Application URL: [http://127.0.0.1:5173](http://127.0.0.1:5173)
 ## 🧪 Automated Test Suite
 
 Run the full pytest suite:
-```powershell
-cd d:\scaler\backend
-.\.venv\Scripts\pytest -v
+```bash
+cd backend
+.venv/bin/pytest -v   # Windows: .venv\Scripts\pytest -v
 ```
-**Results**: 16 passed tests covering:
+**Results**: 21 passed tests covering:
 - SQLite WAL mode & foreign keys pragma verification
 - CSV templates download & parsing validation
 - Indian numbering (*"pachaas"*, *"dedh sau"*, *"dhai sau"*)
 - Carton math using catalog pack sizes
-- Speech correction (*"50 nahi, 15 pieces"*)
-- Ambiguity clarification (*"Warm White ya Cool White"*)
-- Insufficient inventory handling & alternative godowns
-- Credit limit breach detection & owner approval workflows
+- Speech correction (*"50 nahi, 15 pieces"*) & voice/text clarification (*"Cool White"*)
+- Ambiguous customer matching, missing quantity prompt, unknown SKU & background noise handling
+- Insufficient inventory handling, stock bypass prevention & alternative godowns
+- Credit limit breach detection, owner PIN approval/rejection & stock release
+- Idempotency, order cancellation, session token verification & expiry
 - Tally XML schema generation & queue simulation
 - End-to-end sales order execution

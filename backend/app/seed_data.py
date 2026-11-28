@@ -4,6 +4,7 @@ from app.core.database import SessionLocal, engine, Base
 from app.models.models import User, Warehouse, Customer, Product, Inventory, Order, OrderItem, TallyQueue, AuditLog
 
 def seed_database():
+    Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         # Check if already seeded

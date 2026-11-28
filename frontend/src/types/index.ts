@@ -69,6 +69,7 @@ export interface OrderDraftItem {
   product_id?: number;
   sku?: string;
   brand?: string;
+  category?: string;
   wattage?: number;
   color_cct?: string;
   quantity: number;
@@ -132,7 +133,7 @@ export interface CreditValidationDetail {
 }
 
 export interface VoiceProcessResponse {
-  step: 'IDLE' | 'LISTENING' | 'TRANSCRIBING' | 'PARSING' | 'RESOLVING' | 'VALIDATING' | 'CLARIFICATION' | 'APPROVAL_REQUIRED' | 'STOCK_ISSUE' | 'REVIEW' | 'COMMITTING' | 'COMMITTED' | 'COMPLETED' | 'FAILED';
+  step: 'IDLE' | 'LISTENING' | 'TRANSCRIBING' | 'PARSING' | 'RESOLVING' | 'VALIDATING' | 'VALIDATED' | 'CLARIFICATION' | 'APPROVAL_REQUIRED' | 'STOCK_ISSUE' | 'REVIEW' | 'COMMITTING' | 'COMMITTED' | 'COMPLETED' | 'FAILED';
   speech_response: string;
   transcript: string;
   normalized_text: string;

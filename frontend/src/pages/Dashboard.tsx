@@ -1,27 +1,39 @@
 import React, { useEffect, useState } from 'react';
 import {
   TrendingUp, ShoppingBag, ShieldAlert, RefreshCw, AlertTriangle,
-  ArrowRight, CheckCircle2, Clock, MapPin, Building, Mic
+  ArrowRight, Mic, Boxes, ShoppingCart, HelpCircle
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
-import { DashboardStats } from '../types';
+import { DashboardStats, User, Warehouse } from '../types';
 import { fetchDashboardStats } from '../services/api';
+import { Language, translations } from '../services/i18n';
 
 interface DashboardProps {
+  currentUser: User;
+  selectedWarehouse: Warehouse | null;
+  currentLang: Language;
   onNavigateToVoice: () => void;
   onNavigateToApprovals: () => void;
   onNavigateToTally: () => void;
   onNavigateToInventory: () => void;
+  onNavigateToOrders: () => void;
+  onOpenHelp: () => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
+  currentUser,
+  selectedWarehouse,
+  currentLang,
   onNavigateToVoice,
   onNavigateToApprovals,
   onNavigateToTally,
-  onNavigateToInventory
+  onNavigateToInventory,
+  onNavigateToOrders,
+  onOpenHelp,
 }) => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const t = translations[currentLang];
 
   useEffect(() => {
     fetchDashboardStats()
@@ -50,27 +62,87 @@ export const Dashboard: React.FC<DashboardProps> = ({
   })) || [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-16 sm:pb-0">
       {/* Top Banner / Hero Callout */}
       <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-2xl p-6 text-white shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center space-x-2 text-blue-100 text-xs font-bold uppercase tracking-wider mb-1">
-            <span>Delhi NCR Lighting Wholesale Hub</span>
+            <span>Namaste, {currentUser.full_name.split(' ')[0]} ji</span>
             <span>•</span>
-            <span>Fast Hindi / Hinglish Sales Execution</span>
+            <span>{selectedWarehouse?.name || 'Bawana Industrial Godown'}</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black tracking-tight">MandiFlow OS Terminal</h1>
           <p className="text-blue-100 text-sm mt-1 max-w-xl">
-            Voice-first order processing with atomic stock reservation, automated credit limit checks, and real-time Tally Prime sync simulation.
+            Voice-first wholesale execution with atomic stock reservation, credit limit controls, and simulated Tally Prime sync.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            onClick={onOpenHelp}
+            className="flex items-center space-x-1.5 bg-white/15 hover:bg-white/25 text-white px-4 py-3 rounded-xl font-bold text-xs transition-all min-h-[48px]"
+          >
+            <HelpCircle className="w-4 h-4" />
+            <span>{t.help}</span>
+          </button>
+          <button
+            onClick={onNavigateToVoice}
+            className="flex items-center space-x-2 bg-white text-blue-700 px-5 py-3 rounded-xl font-bold hover:bg-blue-50 transition-all shadow-md hover:scale-[1.02] active:scale-[0.98] min-h-[48px]"
+          >
+            <Mic className="w-5 h-5 text-blue-600 animate-pulse" />
+            <span>{t.naya_order}</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Operator Quick Touch Actions */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <button
           onClick={onNavigateToVoice}
-          className="flex items-center space-x-2 bg-white text-blue-700 px-5 py-3 rounded-xl font-bold hover:bg-blue-50 transition-all shadow-md shrink-0 hover:scale-[1.02] active:scale-[0.98]"
+          className="bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-xl p-4 text-left flex items-center justify-between transition-all shadow-sm min-h-[64px]"
         >
-          <Mic className="w-5 h-5 text-blue-600 animate-pulse" />
-          <span>Open Voice Workspace</span>
-          <ArrowRight className="w-4 h-4" />
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <Mic className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-black text-slate-900">{t.naya_order}</div>
+              <div className="text-xs text-slate-500">{t.naya_order_sub}</div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-blue-600 shrink-0" />
+        </button>
+
+        <button
+          onClick={onNavigateToInventory}
+          className="bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-xl p-4 text-left flex items-center justify-between transition-all shadow-sm min-h-[64px]"
+        >
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+              <Boxes className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-black text-slate-900">{t.stock_dekho}</div>
+              <div className="text-xs text-slate-500">{t.stock_dekho_sub}</div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          onClick={onNavigateToOrders}
+          className="bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-xl p-4 text-left flex items-center justify-between transition-all shadow-sm min-h-[64px]"
+        >
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+              <ShoppingCart className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-black text-slate-900">{t.mere_orders}</div>
+              <div className="text-xs text-slate-500">{t.mere_orders_sub}</div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
         </button>
       </div>
 

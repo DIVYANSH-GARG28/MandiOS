@@ -1,14 +1,14 @@
-from decimal import Decimal
+from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import Customer, Product
-from app.schemas.schemas import VoiceProcessRequest, VoiceProcessResponse, OrderDraft, OrderDraftItem
+from app.models.models import Customer, Product, Warehouse
+from app.schemas.schemas import VoiceProcessRequest, VoiceProcessResponse, OrderDraft
 from app.services.voice_service import VoiceService
-from pydantic import BaseModel
-from typing import Any
 
 router = APIRouter(prefix="/voice", tags=["voice"])
+
 
 class ClarificationApplyRequest(BaseModel):
     field: str
@@ -16,57 +16,56 @@ class ClarificationApplyRequest(BaseModel):
     draft: OrderDraft
     user_id: int = 1
 
+
 @router.post("/process", response_model=VoiceProcessResponse)
 def process_voice_input(req: VoiceProcessRequest, db: Session = Depends(get_db)):
     service = VoiceService(db)
     return service.process_voice_turn(req)
+
 
 @router.post("/apply-clarification", response_model=VoiceProcessResponse)
 def apply_clarification(req: ClarificationApplyRequest, db: Session = Depends(get_db)):
     service = VoiceService(db)
     draft = req.draft
 
-    # Apply selected clarification value directly to the draft
     if req.field == "customer":
         cust = db.query(Customer).filter(Customer.id == req.value).first()
-        if cust:
-            draft.customer_id = cust.id
-            draft.customer_name = cust.name
+        if not cust:
+            raise HTTPException(status_code=404, detail="Customer not found")
+        draft.customer_id = cust.id
+        draft.customer_name = cust.name
+    elif req.field == "warehouse":
+        wh = db.query(Warehouse).filter(Warehouse.id == req.value).first()
+        if not wh:
+            raise HTTPException(status_code=404, detail="Warehouse not found")
+        draft.warehouse_id = wh.id
+        draft.warehouse_name = wh.name
+        draft.warehouse_code = wh.code
+    elif req.field == "quantity":
+        qty = int(req.value)
+        if qty <= 0:
+            raise HTTPException(status_code=400, detail="Quantity must be positive")
+        if draft.items and draft.items[0].product_id:
+            prod = db.query(Product).filter(Product.id == draft.items[0].product_id).first()
+            if prod:
+                draft.items = [service.build_resolved_item(prod, qty, "PCS")]
+        elif draft.items:
+            draft.items[0].quantity = qty
+            draft.items[0].pack_units = "PCS"
+            draft.items[0].cartons = None
     elif req.field == "product":
         prod = db.query(Product).filter(Product.id == req.value).first()
-        if prod:
-            # Update product item
-            qty = draft.items[0].quantity if draft.items else 50
-            unit = draft.items[0].pack_units if draft.items else "PCS"
-            cartons = draft.items[0].cartons if draft.items else None
-            unit_price = prod.base_price
-            item_total = unit_price * qty
-            gst = (item_total * prod.gst_rate) / Decimal("100.00")
+        if not prod:
+            raise HTTPException(status_code=404, detail="Product not found")
+        qty = draft.items[0].quantity if draft.items else 0
+        unit = draft.items[0].pack_units if draft.items else "PCS"
+        draft.items = [service.build_resolved_item(prod, qty, unit)]
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported clarification field: {req.field}")
 
-            draft.items = [OrderDraftItem(
-                product_id=prod.id,
-                sku=prod.sku,
-                brand=prod.brand,
-                wattage=prod.wattage,
-                color_cct=prod.color_cct,
-                quantity=qty,
-                pack_units=unit,
-                cartons=cartons,
-                unit_price=unit_price,
-                total_price=item_total,
-                gst_amount=gst,
-                resolved=True,
-                notes=f"Pack size: {prod.pack_size} pcs/carton"
-            )]
-            draft.subtotal = item_total
-            draft.gst_amount = gst
-            draft.total_amount = item_total + gst
-
-    # Now re-validate with updated draft
-    synth_text = f"Clarification applied for {req.field}"
-    synth_req = VoiceProcessRequest(
-        text=synth_text,
-        existing_draft=draft,
-        user_id=req.user_id
+    return service.validate_and_build_response(
+        draft=draft,
+        raw_text=f"Selected {req.field}",
+        normalized=f"selected {req.field}",
+        intent="CREATE_ORDER",
     )
-    return service.process_voice_turn(synth_req)

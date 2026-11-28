@@ -116,7 +116,7 @@ export class SpeechManager {
   }
 
   public speak(text: string, onEnd?: () => void) {
-    if (!('speechSynthesis' in window)) return;
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return;
 
     // Stop existing speech
     window.speechSynthesis.cancel();
