@@ -28,3 +28,17 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def begin_immediate_write(db) -> None:
+    """Acquire an immediate SQLite write lock before read-validate-write sections."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "sqlite":
+        return
+    if db.in_transaction():
+        # End an idle implicit DEFERRED read transaction safely before acquiring IMMEDIATE lock.
+        if not (db.new or db.dirty or db.deleted):
+            db.rollback()
+        else:
+            return
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")

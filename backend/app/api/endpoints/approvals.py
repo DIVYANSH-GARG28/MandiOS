@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import update
 from sqlalchemy.orm import Session
-from app.core.database import get_db
+from app.core.database import begin_immediate_write, get_db
 from app.core.security import require_roles, verify_pin
 from app.models.models import ApprovalRequest, Order, User, Customer, AuditLog, Inventory
 from app.schemas.schemas import ApprovalRequestRead, ApprovalActionRequest
@@ -59,10 +61,12 @@ def process_approval_action(
     if not verify_pin(req.owner_pin, owner.pin_hash):
         raise HTTPException(status_code=401, detail="Invalid Owner Authorization PIN")
 
+    begin_immediate_write(db)
+
     approval = db.query(ApprovalRequest).filter(
         ApprovalRequest.id == req.approval_id,
         ApprovalRequest.distributor_id == owner.distributor_id,
-    ).first()
+    ).with_for_update().first()
     if not approval:
         raise HTTPException(status_code=404, detail="Approval request not found")
 
@@ -72,7 +76,7 @@ def process_approval_action(
     order = db.query(Order).filter(
         Order.id == approval.order_id,
         Order.distributor_id == owner.distributor_id,
-    ).first()
+    ).with_for_update().first()
     if not order:
         raise HTTPException(status_code=404, detail="Associated order not found")
 
@@ -88,15 +92,85 @@ def process_approval_action(
     approval.owner_notes = req.notes
 
     if req.action == "APPROVE":
-        approval.status = "APPROVED"
-        order.status = "CONFIRMED"
-        order.version += 1
-
-        # Update customer balance
-        customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
+        customer = (
+            db.query(Customer)
+            .filter(
+                Customer.id == order.customer_id,
+                Customer.distributor_id == owner.distributor_id,
+                Customer.is_active == True,
+            )
+            .with_for_update()
+            .first()
+        )
         if not customer:
-            raise HTTPException(status_code=404, detail="Associated customer not found")
-        customer.outstanding_balance += order.total_amount
+            raise HTTPException(status_code=404, detail="Associated active customer not found")
+
+        # Pre-approval revalidation: reject stale credit snapshots if risk exposure worsened
+        if (
+            customer.outstanding_balance > approval.current_outstanding
+            or customer.credit_limit < approval.credit_limit
+        ):
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Stale approval snapshot: customer credit exposure changed since request "
+                    f"(snapshot outstanding ₹{approval.current_outstanding:,.2f}/limit ₹{approval.credit_limit:,.2f} vs "
+                    f"current ₹{customer.outstanding_balance:,.2f}/limit ₹{customer.credit_limit:,.2f})."
+                ),
+            )
+
+        # Pre-approval revalidation: confirm warehouse still covers reserved quantities physically
+        req_qty_by_pid = {}
+        for it in order.items:
+            req_qty_by_pid[it.product_id] = req_qty_by_pid.get(it.product_id, 0) + it.quantity
+        for pid, needed_qty in sorted(req_qty_by_pid.items()):
+            inv = (
+                db.query(Inventory)
+                .filter(
+                    Inventory.distributor_id == owner.distributor_id,
+                    Inventory.product_id == pid,
+                    Inventory.warehouse_id == order.warehouse_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if not inv or inv.reserved < needed_qty or (inv.on_hand - inv.damaged - inv.blocked) < inv.reserved:
+                db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Stale approval: physical warehouse stock can no longer fulfill reserved order quantity.",
+                )
+
+        cas_order = db.execute(
+            update(Order)
+            .where(
+                Order.id == order.id,
+                Order.version == order.version,
+                Order.status == "PENDING_APPROVAL",
+            )
+            .values(status="CONFIRMED", version=Order.version + 1)
+        )
+        cas_cust = db.execute(
+            update(Customer)
+            .where(
+                Customer.id == customer.id,
+                Customer.version == customer.version,
+            )
+            .values(
+                outstanding_balance=Customer.outstanding_balance + order.total_amount,
+                version=Customer.version + 1,
+            )
+        )
+        if cas_order.rowcount != 1 or cas_cust.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Concurrent update detected during approval commit.")
+
+        db.expire(order)
+        db.expire(customer)
+        order = db.query(Order).filter(Order.id == approval.order_id).first()
+        customer = db.query(Customer).filter(Customer.id == order.customer_id).first()
+        approval.status = "APPROVED"
 
         # Enqueue Tally XML sync
         items_payload = [
@@ -124,19 +198,43 @@ def process_approval_action(
         ))
     else:
         approval.status = "REJECTED"
-        order.status = "CANCELLED"
-        order.version += 1
+        cas_order = db.execute(
+            update(Order)
+            .where(
+                Order.id == order.id,
+                Order.version == order.version,
+                Order.status == "PENDING_APPROVAL",
+            )
+            .values(status="CANCELLED", version=Order.version + 1)
+        )
+        if cas_order.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Concurrent order modification during rejection.")
+        db.expire(order)
+        order = db.query(Order).filter(Order.id == approval.order_id).first()
 
-        # Release reserved inventory
+        # Release reserved inventory atomically (aggregated across duplicate lines)
+        rel_qty_by_pid = {}
         for it in order.items:
-            inv = db.query(Inventory).filter(
-                Inventory.distributor_id == owner.distributor_id,
-                Inventory.product_id == it.product_id,
-                Inventory.warehouse_id == order.warehouse_id
-            ).with_for_update().first()
+            rel_qty_by_pid[it.product_id] = rel_qty_by_pid.get(it.product_id, 0) + it.quantity
+        for pid, rel_qty in sorted(rel_qty_by_pid.items()):
+            inv = (
+                db.query(Inventory)
+                .filter(
+                    Inventory.distributor_id == owner.distributor_id,
+                    Inventory.product_id == pid,
+                    Inventory.warehouse_id == order.warehouse_id,
+                )
+                .with_for_update()
+                .first()
+            )
             if inv:
-                inv.reserved = max(0, inv.reserved - it.quantity)
-                inv.version += 1
+                db.execute(
+                    update(Inventory)
+                    .where(Inventory.id == inv.id, Inventory.version == inv.version)
+                    .values(reserved=max(0, inv.reserved - rel_qty), version=Inventory.version + 1)
+                )
+                db.expire(inv)
 
         db.add(AuditLog(
             distributor_id=owner.distributor_id,

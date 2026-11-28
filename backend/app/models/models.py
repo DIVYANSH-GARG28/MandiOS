@@ -93,6 +93,7 @@ class Customer(Base):
     outstanding_balance = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
     tier = Column(String(10), default="A")  # A, B, C
     payment_terms = Column(String(30), default="15_days")
+    version = Column(Integer, default=1, nullable=False)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
 
@@ -174,6 +175,7 @@ class Order(Base):
     approval_required = Column(Boolean, default=False)
     approval_reason = Column(Text, nullable=True)
     idempotency_key = Column(String(64), nullable=True)
+    payload_hash = Column(String(64), nullable=True)
     version = Column(Integer, default=1, nullable=False)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

@@ -91,16 +91,20 @@ class InventoryRead(BaseModel):
 # Order Item Schemas
 class OrderItemBase(BaseModel):
     product_id: int
-    quantity: int
+    quantity: int = Field(..., gt=0, le=1_000_000)
     pack_units: str = "PCS"
     cartons: Optional[Decimal] = None
-    unit_price: Decimal
-    total_price: Decimal
-    gst_amount: Decimal
+    unit_price: Optional[Decimal] = None
+    total_price: Optional[Decimal] = None
+    gst_amount: Optional[Decimal] = None
     notes: Optional[str] = None
+
 
 class OrderItemRead(OrderItemBase):
     id: int
+    unit_price: Decimal
+    total_price: Decimal
+    gst_amount: Decimal
     product_sku: Optional[str] = None
     product_name: Optional[str] = None
     product_brand: Optional[str] = None

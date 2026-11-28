@@ -1,7 +1,8 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import update
 from sqlalchemy.orm import Session
-from app.core.database import get_db
+from app.core.database import begin_immediate_write, get_db
 from app.core.security import get_current_user, require_roles
 from app.models.models import AuditLog, Inventory, Product, User, Warehouse
 from app.schemas.schemas import InventoryRead, ProductRead
@@ -66,6 +67,7 @@ def adjust_inventory(
     owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
+    begin_immediate_write(db)
     dist_id = owner.distributor_id
     prod = db.query(Product).filter(Product.id == req.product_id, Product.distributor_id == dist_id).first()
     wh = db.query(Warehouse).filter(Warehouse.id == req.warehouse_id, Warehouse.distributor_id == dist_id).first()
@@ -76,7 +78,7 @@ def adjust_inventory(
         Inventory.distributor_id == dist_id,
         Inventory.product_id == req.product_id,
         Inventory.warehouse_id == req.warehouse_id
-    ).first()
+    ).with_for_update().first()
     if not inv:
         inv = Inventory(
             distributor_id=dist_id,
@@ -88,12 +90,26 @@ def adjust_inventory(
             blocked=max(0, req.blocked_delta)
         )
         db.add(inv)
+        db.flush()
     else:
-        inv.on_hand = max(0, inv.on_hand + req.on_hand_delta)
-        inv.damaged = max(0, inv.damaged + req.damaged_delta)
-        inv.blocked = max(0, inv.blocked + req.blocked_delta)
-        inv.version += 1
-    db.flush()
+        new_on_hand = max(0, inv.on_hand + req.on_hand_delta)
+        new_damaged = max(0, inv.damaged + req.damaged_delta)
+        new_blocked = max(0, inv.blocked + req.blocked_delta)
+        cas = db.execute(
+            update(Inventory)
+            .where(Inventory.id == inv.id, Inventory.version == inv.version)
+            .values(
+                on_hand=new_on_hand,
+                damaged=new_damaged,
+                blocked=new_blocked,
+                version=Inventory.version + 1,
+            )
+        )
+        if cas.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Concurrent inventory adjustment detected; retry.")
+        db.expire(inv)
+        inv = db.query(Inventory).filter(Inventory.id == inv.id).first()
     db.add(AuditLog(
         distributor_id=dist_id,
         entity_type="INVENTORY",

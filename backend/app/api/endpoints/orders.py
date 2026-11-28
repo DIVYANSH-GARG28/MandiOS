@@ -6,7 +6,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
 from app.models.models import Order, AuditLog, User
 from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
-from app.services.order_service import OrderService
+from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -122,6 +122,8 @@ def create_order(
             idempotency_key=payload.idempotency_key
         )
         return _serialize_order(order)
+    except (IdempotencyConflictError, ConcurrencyConflictError) as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -149,5 +151,7 @@ def cancel_order(
             reason=payload.reason if payload else None,
         )
         return _serialize_order(order)
+    except ConcurrencyConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
