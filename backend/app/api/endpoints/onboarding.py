@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user, require_roles
-from app.models.models import Product, Customer, Warehouse, Inventory, User, Order, OrderItem, OrderDraftRecord, IntakeEvent, LearnedAlias, WhatsAppActionToken, ApprovalRequest, TallyQueue, AuditLog
+from app.models.models import Product, Customer, Warehouse, Inventory, User, Order, OrderItem, OrderDraftRecord, IntakeEvent, LearnedAlias, WhatsAppActionToken, OrderSessionEvent, IncidentReport, ApprovalRequest, TallyQueue, AuditLog
 from app.seed_data import seed_database
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
@@ -387,6 +387,8 @@ def reset_database_to_empty(owner: User = Depends(require_roles("owner")), db: S
     # Safely clear transactional/catalog data for this tenant while preserving AuditLog & users
     order_ids_sq = db.query(Order.id).filter(Order.distributor_id == did)
     db.query(WhatsAppActionToken).filter(WhatsAppActionToken.distributor_id == did).delete(synchronize_session=False)
+    db.query(IncidentReport).filter(IncidentReport.distributor_id == did).delete(synchronize_session=False)
+    db.query(OrderSessionEvent).filter(OrderSessionEvent.distributor_id == did).delete(synchronize_session=False)
     db.query(LearnedAlias).filter(LearnedAlias.distributor_id == did).delete(synchronize_session=False)
     db.query(IntakeEvent).filter(IntakeEvent.distributor_id == did).delete(synchronize_session=False)
     db.query(OrderDraftRecord).filter(OrderDraftRecord.distributor_id == did).delete(synchronize_session=False)

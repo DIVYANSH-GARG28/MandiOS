@@ -12,6 +12,7 @@ from app.services.intake_service import (
     IntakeService,
     verify_whatsapp_signature,
 )
+from app.services.telemetry_service import upsert_session_event
 from app.services.whatsapp_outbound_service import (
     ActionTokenError,
     build_approval_whatsapp_notification,
@@ -74,10 +75,21 @@ def intake_whatsapp_text(
             selected_warehouse_id=req.selected_warehouse_id,
             draft_id=req.draft_id,
         )
+        vr = res["voice_response"]
+        upsert_session_event(
+            db,
+            distributor_id=current_user.distributor_id,
+            intake_channel="WHATSAPP_TEXT",
+            outcome="CLARIFICATION" if vr.step == "CLARIFICATION" else ("FAILED" if vr.step == "FAILED" else "STARTED"),
+            draft_id=vr.draft.draft_id if vr.draft else req.draft_id,
+            routine_eligible_at_intake=(vr.risk_tier == "LOW_RISK_ROUTINE"),
+            clarification_delta=1 if vr.step == "CLARIFICATION" else 0,
+            user_id=current_user.id,
+        )
         return {
             "intake_event_id": res["intake_event_id"],
             "channel": res["channel"],
-            "voice_response": res["voice_response"].model_dump(),
+            "voice_response": vr.model_dump(),
         }
     except DuplicateIntakeError as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -107,11 +119,22 @@ async def intake_voice_note(
             selected_warehouse_id=selected_warehouse_id,
             draft_id=draft_id,
         )
+        vr = res["voice_response"]
+        upsert_session_event(
+            db,
+            distributor_id=current_user.distributor_id,
+            intake_channel="VOICE_NOTE",
+            outcome="CLARIFICATION" if vr.step == "CLARIFICATION" else ("FAILED" if vr.step == "FAILED" else "STARTED"),
+            draft_id=vr.draft.draft_id if vr.draft else draft_id,
+            routine_eligible_at_intake=(vr.risk_tier == "LOW_RISK_ROUTINE"),
+            clarification_delta=1 if vr.step == "CLARIFICATION" else 0,
+            user_id=current_user.id,
+        )
         return {
             "intake_event_id": res["intake_event_id"],
             "channel": res["channel"],
             "stt": res["stt"],
-            "voice_response": res["voice_response"].model_dump(),
+            "voice_response": vr.model_dump(),
         }
     except DuplicateIntakeError as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -139,11 +162,22 @@ async def intake_slip_ocr(
             selected_warehouse_id=selected_warehouse_id,
             draft_id=draft_id,
         )
+        vr = res["voice_response"]
+        upsert_session_event(
+            db,
+            distributor_id=current_user.distributor_id,
+            intake_channel="HANDWRITTEN_SLIP",
+            outcome="CLARIFICATION" if vr.step == "CLARIFICATION" else ("FAILED" if vr.step == "FAILED" else "STARTED"),
+            draft_id=vr.draft.draft_id if vr.draft else draft_id,
+            routine_eligible_at_intake=(vr.risk_tier == "LOW_RISK_ROUTINE"),
+            clarification_delta=1 if vr.step == "CLARIFICATION" else 0,
+            user_id=current_user.id,
+        )
         return {
             "intake_event_id": res["intake_event_id"],
             "channel": res["channel"],
             "ocr": res["ocr"],
-            "voice_response": res["voice_response"].model_dump(),
+            "voice_response": vr.model_dump(),
         }
     except DuplicateIntakeError as e:
         raise HTTPException(status_code=409, detail=str(e))

@@ -1,3 +1,4 @@
+import time
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -16,6 +17,7 @@ from app.schemas.schemas import (
 from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
 from app.services.speech_service import transcribe_uploaded_audio
+from app.services.telemetry_service import upsert_session_event
 from app.services.voice_service import DraftConflictError, DraftNotFoundError, VoiceService
 from app.api.endpoints.orders import _serialize_order
 
@@ -63,10 +65,29 @@ def process_voice_input(
     current_user: User = Depends(require_roles("operator", "owner")),
     db: Session = Depends(get_db),
 ):
+    t0 = time.perf_counter()
     req.user_id = current_user.id
     service = VoiceService(db, distributor_id=current_user.distributor_id)
     try:
-        return service.process_voice_turn(req)
+        resp = service.process_voice_turn(req)
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        if resp.intent in ("CREATE_ORDER", "CORRECTION", "ADD_ITEM", "REMOVE_ITEM"):
+            is_routine = resp.risk_tier == "LOW_RISK_ROUTINE"
+            outcome = "CLARIFICATION" if resp.step == "CLARIFICATION" else ("FAILED" if resp.step == "FAILED" else "STARTED")
+            upsert_session_event(
+                db,
+                distributor_id=current_user.distributor_id,
+                intake_channel="VOICE_LIVE",
+                outcome=outcome,
+                draft_id=resp.draft.draft_id if resp.draft else req.draft_id,
+                session_id=req.session_id,
+                routine_eligible_at_intake=is_routine,
+                clarification_delta=1 if resp.step == "CLARIFICATION" else 0,
+                exception_delta=1 if (resp.requires_approval or resp.step == "APPROVAL_PENDING") else 0,
+                processing_duration_ms=elapsed_ms,
+                user_id=current_user.id,
+            )
+        return resp
     except DraftConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except DraftNotFoundError as e:
@@ -224,7 +245,7 @@ def apply_clarification(
     else:
         raise HTTPException(status_code=400, detail=f"Unsupported clarification field: {req.field}")
 
-    return service.validate_and_build_response(
+    resp = service.validate_and_build_response(
         draft=draft,
         raw_text=f"Selected {req.field}",
         normalized=f"selected {req.field}",
@@ -232,6 +253,17 @@ def apply_clarification(
         rec=rec,
         user_id=current_user.id,
     )
+    upsert_session_event(
+        db,
+        distributor_id=dist_id,
+        intake_channel="VOICE_LIVE",
+        outcome="CLARIFICATION" if resp.step == "CLARIFICATION" else ("FAILED" if resp.step == "FAILED" else "STARTED"),
+        draft_id=resp.draft.draft_id if resp.draft else draft.draft_id,
+        clarification_delta=1,
+        exception_delta=1 if resp.requires_approval else 0,
+        user_id=current_user.id,
+    )
+    return resp
 
 
 @router.patch("/drafts/{draft_id}/items/{line_index}", response_model=VoiceProcessResponse)
@@ -407,6 +439,17 @@ def confirm_persistent_draft(
     rec.converted_order_id = order.id
     rec.version += 1
     db.commit()
+    upsert_session_event(
+        db,
+        distributor_id=dist_id,
+        intake_channel="VOICE_LIVE",
+        outcome="PENDING_APPROVAL" if order.status == "PENDING_APPROVAL" else "COMPLETED_AUTOMATED",
+        draft_id=draft_id,
+        order_id=order.id,
+        routine_eligible_at_intake=(order.status != "PENDING_APPROVAL"),
+        exception_delta=1 if order.status == "PENDING_APPROVAL" else 0,
+        user_id=current_user.id,
+    )
     if req.learned_aliases:
         for spec in req.learned_aliases:
             try:

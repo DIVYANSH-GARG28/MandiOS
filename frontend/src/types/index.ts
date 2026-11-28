@@ -297,3 +297,47 @@ export interface LearnedAlias {
   created_at?: string | null;
   revoked_at?: string | null;
 }
+
+export interface PilotKpis {
+  include_demo: boolean;
+  total_sessions: number;
+  routine_eligible_total: number;
+  routine_automated_count: number;
+  failed_eligible_count: number;
+  routine_automation_rate_pct: number;
+  eligible_denominator_zero: boolean;
+  target_routine_automation_pct: number;
+  target_benchmark_label: string;
+  clarification_sessions: number;
+  clarification_rate_pct: number;
+  exception_sessions: number;
+  exception_rate_pct: number;
+  avg_processing_ms: number | null;
+  channel_breakdown: Record<string, number>;
+  live_tally_total: number;
+  live_tally_evaluated: number;
+  live_tally_synced: number;
+  live_tally_failed: number;
+  live_tally_sync_rate_pct: number;
+  simulated_tally_count: number;
+  open_incidents_count: number;
+  resolved_incidents_count: number;
+}
+
+export interface IncidentReport {
+  id: number;
+  distributor_id: number;
+  order_id?: number | null;
+  session_event_id?: number | null;
+  category: string;
+  severity: string;
+  status: 'OPEN' | 'INVESTIGATING' | 'RESOLVED' | 'DISMISSED';
+  title: string;
+  description: string;
+  resolution_notes?: string | null;
+  reported_by_id: number;
+  resolved_by_id?: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  resolved_at?: string | null;
+}

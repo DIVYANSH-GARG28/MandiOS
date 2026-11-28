@@ -589,3 +589,67 @@ export async function revokeLearnedAlias(aliasId: number): Promise<void> {
     throw new Error(err.detail || 'Failed to revoke alias');
   }
 }
+
+export async function fetchPilotKpis(includeDemo: boolean = false): Promise<import('../types').PilotKpis> {
+  const res = await apiFetch(`/telemetry/kpis?include_demo=${includeDemo}`);
+  if (!res.ok) throw new Error('Failed to fetch pilot KPIs');
+  return res.json();
+}
+
+export async function downloadPilotTelemetryExport(format: 'csv' | 'json', includeDemo: boolean = false): Promise<void> {
+  const res = await apiFetch(`/telemetry/export?format=${format}&include_demo=${includeDemo}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Export failed' }));
+    throw new Error(err.detail || 'Export failed');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = format === 'csv' ? 'mandiflow_pilot_telemetry.csv' : 'mandiflow_pilot_kpis.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchIncidents(status?: string): Promise<import('../types').IncidentReport[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await apiFetch(`/telemetry/incidents${qs}`);
+  if (!res.ok) throw new Error('Failed to fetch incidents');
+  return res.json();
+}
+
+export async function createIncident(payload: {
+  order_id?: number;
+  category: string;
+  severity: string;
+  title: string;
+  description: string;
+}): Promise<import('../types').IncidentReport> {
+  const res = await apiFetch('/telemetry/incidents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to submit incident' }));
+    throw new Error(err.detail || 'Failed to submit incident');
+  }
+  return res.json();
+}
+
+export async function updateIncidentStatus(
+  incidentId: number,
+  status: string,
+  resolutionNotes?: string
+): Promise<import('../types').IncidentReport> {
+  const res = await apiFetch(`/telemetry/incidents/${incidentId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, resolution_notes: resolutionNotes }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to update incident' }));
+    throw new Error(err.detail || 'Failed to update incident');
+  }
+  return res.json();
+}

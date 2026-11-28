@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Search, Eye, RefreshCw, X, History
+  Search, Eye, RefreshCw, X, History, AlertTriangle
 } from 'lucide-react';
-import { Order, User } from '../types';
-import { fetchOrders, cancelOrder, fetchAuditLogs } from '../services/api';
+import { IncidentReport, Order, User } from '../types';
+import { fetchOrders, cancelOrder, fetchAuditLogs, fetchIncidents, createIncident, updateIncidentStatus } from '../services/api';
 
 interface OrdersProps {
   currentUser: User;
@@ -19,6 +19,12 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [incidents, setIncidents] = useState<IncidentReport[]>([]);
+  const [incidentTitle, setIncidentTitle] = useState<string>('');
+  const [incidentDesc, setIncidentDesc] = useState<string>('');
+  const [incidentCategory, setIncidentCategory] = useState<string>('WRONG_SKU');
+  const [incidentOrderId, setIncidentOrderId] = useState<string>('');
+  const [incidentMsg, setIncidentMsg] = useState<string | null>(null);
 
   const loadOrders = useCallback(() => {
     setLoading(true);
@@ -33,9 +39,50 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
       });
   }, [statusFilter]);
 
+  const loadIncidents = useCallback(() => {
+    fetchIncidents()
+      .then(rows => setIncidents(rows))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     loadOrders();
-  }, [loadOrders]);
+    loadIncidents();
+  }, [loadOrders, loadIncidents]);
+
+  const handleReportIncident = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIncidentMsg(null);
+    if (!incidentTitle.trim() || !incidentDesc.trim()) {
+      setIncidentMsg('Provide incident title and details.');
+      return;
+    }
+    try {
+      await createIncident({
+        order_id: incidentOrderId ? Number(incidentOrderId) : undefined,
+        category: incidentCategory,
+        severity: 'MEDIUM',
+        title: incidentTitle.trim(),
+        description: incidentDesc.trim(),
+      });
+      setIncidentTitle('');
+      setIncidentDesc('');
+      setIncidentOrderId('');
+      setIncidentMsg('Incident logged to immutable audit trail.');
+      loadIncidents();
+    } catch (err: any) {
+      setIncidentMsg(err.message || 'Failed to log incident');
+    }
+  };
+
+  const handleTransitionIncident = async (incidentId: number, status: 'INVESTIGATING' | 'RESOLVED') => {
+    try {
+      await updateIncidentStatus(incidentId, status, `Updated by ${currentUser.full_name}`);
+      loadIncidents();
+    } catch (err: any) {
+      setIncidentMsg(err.message || 'Failed to update incident');
+    }
+  };
 
   const handleCancelOrder = async (orderId: number) => {
     setCancelError(null);
@@ -356,6 +403,117 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
           </div>
         </div>
       )}
+
+      {/* Pilot Incident & Discrepancy Register */}
+      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 flex items-center space-x-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              <span>Operational Incident &amp; Exception Reports</span>
+            </h2>
+            <p className="text-xs text-slate-500">
+              Report SKU mismatches, godown count discrepancies, or Tally sync errors for audited owner/accountant resolution.
+            </p>
+          </div>
+          <span className="text-xs font-bold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
+            {incidents.filter(i => i.status === 'OPEN' || i.status === 'INVESTIGATING').length} Open
+          </span>
+        </div>
+
+        {incidentMsg && (
+          <div className="text-xs px-3 py-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-medium">
+            {incidentMsg}
+          </div>
+        )}
+
+        <form onSubmit={handleReportIncident} className="grid grid-cols-1 md:grid-cols-5 gap-2 text-xs">
+          <select
+            value={incidentCategory}
+            onChange={(e) => setIncidentCategory(e.target.value)}
+            className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900"
+          >
+            <option value="WRONG_SKU">Wrong SKU</option>
+            <option value="STOCK_MISMATCH">Stock Mismatch</option>
+            <option value="CREDIT_DISPUTE">Credit Dispute</option>
+            <option value="TALLY_SYNC_ERROR">Tally Sync Error</option>
+            <option value="OCR_ASR_ERROR">Voice/OCR Error</option>
+            <option value="OTHER">Other</option>
+          </select>
+          <input
+            type="number"
+            placeholder="Order ID (opt)"
+            value={incidentOrderId}
+            onChange={(e) => setIncidentOrderId(e.target.value)}
+            className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900"
+          />
+          <input
+            type="text"
+            placeholder="Short issue title"
+            value={incidentTitle}
+            onChange={(e) => setIncidentTitle(e.target.value)}
+            className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900"
+          />
+          <input
+            type="text"
+            placeholder="Describe discrepancy..."
+            value={incidentDesc}
+            onChange={(e) => setIncidentDesc(e.target.value)}
+            className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-slate-900"
+          />
+          <button
+            type="submit"
+            className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold"
+          >
+            Report Incident
+          </button>
+        </form>
+
+        {incidents.length > 0 && (
+          <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden text-xs">
+            {incidents.slice(0, 8).map(inc => (
+              <div key={inc.id} className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white">
+                <div>
+                  <div className="font-bold text-slate-900">
+                    #{inc.id} [{inc.category}] {inc.title}
+                    {inc.order_id ? ` (Order #${inc.order_id})` : ''}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{inc.description}</div>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                    inc.status === 'RESOLVED' ? 'bg-emerald-100 text-emerald-800'
+                    : inc.status === 'INVESTIGATING' ? 'bg-blue-100 text-blue-800'
+                    : 'bg-amber-100 text-amber-800'
+                  }`}>
+                    {inc.status}
+                  </span>
+                  {(currentUser.role === 'owner' || currentUser.role === 'accountant') && inc.status !== 'RESOLVED' && (
+                    <>
+                      {inc.status === 'OPEN' && (
+                        <button
+                          type="button"
+                          onClick={() => handleTransitionIncident(inc.id, 'INVESTIGATING')}
+                          className="px-2 py-1 rounded bg-blue-50 text-blue-700 font-bold text-[11px]"
+                        >
+                          Investigate
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleTransitionIncident(inc.id, 'RESOLVED')}
+                        className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-bold text-[11px]"
+                      >
+                        Resolve
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

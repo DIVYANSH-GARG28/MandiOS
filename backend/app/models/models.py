@@ -368,3 +368,43 @@ class WhatsAppActionToken(Base):
     used_at = Column(DateTime, nullable=True)
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, default=utcnow)
+
+
+class OrderSessionEvent(Base):
+    __tablename__ = "order_session_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    session_id = Column(String(80), nullable=True, index=True)
+    draft_id = Column(String(64), nullable=True, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=True, index=True)
+    intake_channel = Column(String(30), nullable=False, default="VOICE_LIVE", index=True)
+    outcome = Column(String(30), nullable=False, default="STARTED", index=True)
+    routine_eligible_at_intake = Column(Boolean, default=True, nullable=False)
+    clarification_count = Column(Integer, default=0, nullable=False)
+    exception_count = Column(Integer, default=0, nullable=False)
+    processing_duration_ms = Column(Integer, nullable=True)
+    is_demo = Column(Boolean, default=False, nullable=False, index=True)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class IncidentReport(Base):
+    __tablename__ = "incident_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=True, index=True)
+    session_event_id = Column(Integer, ForeignKey("order_session_events.id"), nullable=True)
+    category = Column(String(40), nullable=False, default="OTHER")
+    severity = Column(String(20), nullable=False, default="MEDIUM")
+    status = Column(String(20), nullable=False, default="OPEN", index=True)
+    title = Column(String(180), nullable=False)
+    description = Column(Text, nullable=False)
+    resolution_notes = Column(Text, nullable=True)
+    reported_by_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    resolved_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    resolved_at = Column(DateTime, nullable=True)

@@ -4,8 +4,8 @@ import {
   ArrowRight, Mic, Boxes, ShoppingCart, HelpCircle
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
-import { DashboardStats, User, Warehouse } from '../types';
-import { fetchDashboardStats } from '../services/api';
+import { DashboardStats, PilotKpis, User, Warehouse } from '../types';
+import { downloadPilotTelemetryExport, fetchDashboardStats, fetchPilotKpis } from '../services/api';
 import { Language, translations } from '../services/i18n';
 
 interface DashboardProps {
@@ -32,6 +32,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenHelp,
 }) => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [pilotKpis, setPilotKpis] = useState<PilotKpis | null>(null);
+  const [includeDemoKpis, setIncludeDemoKpis] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const t = translations[currentLang];
 
@@ -46,6 +48,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
         setLoading(false);
       });
   }, []);
+
+  useEffect(() => {
+    fetchPilotKpis(includeDemoKpis)
+      .then(data => setPilotKpis(data))
+      .catch(() => {});
+  }, [includeDemoKpis]);
 
   if (loading) {
     return (
@@ -307,6 +315,86 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Pilot Operations Scorecard */}
+      {pilotKpis && (
+        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Pilot Operations Scorecard</h2>
+              <p className="text-xs text-slate-500">
+                Measured strictly from persisted session telemetry • {pilotKpis.target_benchmark_label}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="inline-flex items-center space-x-1.5 text-slate-600 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={includeDemoKpis}
+                  onChange={(e) => setIncludeDemoKpis(e.target.checked)}
+                />
+                <span>Include Demo Sessions</span>
+              </label>
+              {(currentUser.role === 'owner' || currentUser.role === 'accountant') && (
+                <button
+                  onClick={() => downloadPilotTelemetryExport('csv', includeDemoKpis)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold"
+                >
+                  Export Pilot CSV
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+              <div className="text-slate-500 font-bold">Routine Automation Rate</div>
+              <div className="text-xl font-black text-slate-900 mt-0.5">
+                {pilotKpis.eligible_denominator_zero ? '— (0 eligible)' : `${pilotKpis.routine_automation_rate_pct}%`}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {pilotKpis.routine_automated_count}/{pilotKpis.routine_eligible_total} • Target: 70%
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+              <div className="text-slate-500 font-bold">Clarification Rate</div>
+              <div className="text-xl font-black text-slate-900 mt-0.5">
+                {pilotKpis.total_sessions === 0 ? '—' : `${pilotKpis.clarification_rate_pct}%`}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {pilotKpis.clarification_sessions} of {pilotKpis.total_sessions} sessions
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+              <div className="text-slate-500 font-bold">Avg Processing</div>
+              <div className="text-xl font-black text-slate-900 mt-0.5">
+                {pilotKpis.avg_processing_ms !== null ? `${pilotKpis.avg_processing_ms} ms` : '—'}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Exceptions: {pilotKpis.exception_rate_pct}%
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+              <div className="text-slate-500 font-bold">Live Tally Sync Rate</div>
+              <div className="text-xl font-black text-slate-900 mt-0.5">
+                {pilotKpis.live_tally_evaluated === 0 ? 'No live runs' : `${pilotKpis.live_tally_sync_rate_pct}%`}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Simulated excluded: {pilotKpis.simulated_tally_count}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-100">
+              <div className="text-slate-500 font-bold">Pilot Incidents</div>
+              <div className="text-xl font-black text-slate-900 mt-0.5">
+                {pilotKpis.open_incidents_count} Open
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {pilotKpis.resolved_incidents_count} Resolved
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Row: Recent Orders & Live Audit Logs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

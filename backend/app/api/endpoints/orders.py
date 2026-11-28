@@ -8,6 +8,7 @@ from app.models.models import Order, OrderDraftRecord, AuditLog, User
 from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
 from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
+from app.services.telemetry_service import upsert_session_event
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -152,6 +153,17 @@ def create_order(
                     )
                 except ValueError:
                     pass
+        upsert_session_event(
+            db,
+            distributor_id=current_user.distributor_id,
+            intake_channel="VOICE_LIVE" if payload.draft_id else "DIRECT_API",
+            outcome="PENDING_APPROVAL" if order.status == "PENDING_APPROVAL" else "COMPLETED_AUTOMATED",
+            draft_id=payload.draft_id,
+            order_id=order.id,
+            routine_eligible_at_intake=(order.status != "PENDING_APPROVAL"),
+            exception_delta=1 if order.status == "PENDING_APPROVAL" else 0,
+            user_id=current_user.id,
+        )
         return _serialize_order(order)
     except (IdempotencyConflictError, ConcurrencyConflictError) as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -180,6 +192,14 @@ def cancel_order(
             order_id=id,
             user_id=current_user.id,
             reason=payload.reason if payload else None,
+        )
+        upsert_session_event(
+            db,
+            distributor_id=current_user.distributor_id,
+            intake_channel="DIRECT_API",
+            outcome="CANCELLED",
+            order_id=order.id,
+            user_id=current_user.id,
         )
         return _serialize_order(order)
     except ConcurrencyConflictError as e:
