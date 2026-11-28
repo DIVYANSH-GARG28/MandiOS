@@ -1,0 +1,283 @@
+from datetime import datetime
+from decimal import Decimal
+from typing import List, Optional, Any, Dict
+from pydantic import BaseModel, Field
+
+# User Schemas
+class UserBase(BaseModel):
+    username: str
+    full_name: str
+    role: str
+
+class UserRead(UserBase):
+    id: int
+    is_active: bool
+
+    class Config:
+        from_attributes = True
+
+# Warehouse Schemas
+class WarehouseRead(BaseModel):
+    id: int
+    code: str
+    name: str
+    city: str
+    address: str
+    contact_phone: Optional[str] = None
+    contact_person: Optional[str] = None
+    is_active: bool
+
+    class Config:
+        from_attributes = True
+
+# Customer Schemas
+class CustomerBase(BaseModel):
+    code: str
+    name: str
+    phone: str
+    city: str
+    state: str
+    credit_limit: Decimal
+    outstanding_balance: Decimal
+    tier: str
+    payment_terms: str
+
+class CustomerRead(CustomerBase):
+    id: int
+    gstin: Optional[str] = None
+    alias_names: Optional[str] = None
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+# Product Schemas
+class ProductBase(BaseModel):
+    sku: str
+    brand: str
+    category: str
+    model_name: str
+    wattage: Optional[int] = None
+    color_cct: Optional[str] = None
+    pack_size: int
+    unit: str
+    base_price: Decimal
+    gst_rate: Decimal
+    reorder_level: int
+
+class ProductRead(ProductBase):
+    id: int
+    aliases: Optional[str] = None
+    is_active: bool
+
+    class Config:
+        from_attributes = True
+
+# Inventory Schemas
+class InventoryRead(BaseModel):
+    id: int
+    warehouse_id: int
+    warehouse_name: Optional[str] = None
+    product_id: int
+    product_sku: Optional[str] = None
+    product_name: Optional[str] = None
+    on_hand: int
+    reserved: int
+    damaged: int
+    blocked: int
+    available_stock: int
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+# Order Item Schemas
+class OrderItemBase(BaseModel):
+    product_id: int
+    quantity: int
+    pack_units: str = "PCS"
+    cartons: Optional[Decimal] = None
+    unit_price: Decimal
+    total_price: Decimal
+    gst_amount: Decimal
+    notes: Optional[str] = None
+
+class OrderItemRead(OrderItemBase):
+    id: int
+    product_sku: Optional[str] = None
+    product_name: Optional[str] = None
+    product_brand: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+# Order Schemas
+class OrderDraftItem(BaseModel):
+    product_id: Optional[int] = None
+    sku: Optional[str] = None
+    brand: Optional[str] = None
+    wattage: Optional[int] = None
+    color_cct: Optional[str] = None
+    quantity: int = 1
+    pack_units: str = "PCS"  # PCS or CARTON
+    cartons: Optional[float] = None
+    unit_price: Decimal = Decimal("0.00")
+    total_price: Decimal = Decimal("0.00")
+    gst_amount: Decimal = Decimal("0.00")
+    resolved: bool = False
+    notes: Optional[str] = None
+
+class OrderDraft(BaseModel):
+    customer_id: Optional[int] = None
+    customer_name: Optional[str] = None
+    warehouse_id: Optional[int] = None
+    warehouse_name: Optional[str] = None
+    warehouse_code: Optional[str] = None
+    items: List[OrderDraftItem] = []
+    subtotal: Decimal = Decimal("0.00")
+    gst_amount: Decimal = Decimal("0.00")
+    total_amount: Decimal = Decimal("0.00")
+    status: str = "DRAFT"
+
+class OrderCreate(BaseModel):
+    customer_id: int
+    warehouse_id: int
+    items: List[OrderItemBase]
+    voice_transcript: Optional[str] = None
+    idempotency_key: Optional[str] = None
+
+class OrderRead(BaseModel):
+    id: int
+    order_number: str
+    customer_id: int
+    customer_name: Optional[str] = None
+    warehouse_id: int
+    warehouse_name: Optional[str] = None
+    status: str
+    order_type: str
+    subtotal: Decimal
+    gst_amount: Decimal
+    total_amount: Decimal
+    created_by_id: int
+    created_by_name: Optional[str] = None
+    voice_transcript: Optional[str] = None
+    approval_required: bool
+    approval_reason: Optional[str] = None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+    items: List[OrderItemRead] = []
+    tally_status: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+# Approval Schemas
+class ApprovalRequestRead(BaseModel):
+    id: int
+    order_id: int
+    order_number: Optional[str] = None
+    customer_id: int
+    customer_name: Optional[str] = None
+    status: str
+    breach_amount: Decimal
+    credit_limit: Decimal
+    current_outstanding: Decimal
+    order_amount: Decimal
+    reason: str
+    order_version: int
+    owner_notes: Optional[str] = None
+    created_at: datetime
+    reviewed_at: Optional[datetime] = None
+    requested_by_name: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class ApprovalActionRequest(BaseModel):
+    approval_id: int
+    action: str  # 'APPROVE' or 'REJECT'
+    owner_pin: str
+    notes: Optional[str] = None
+
+# Tally Schemas
+class TallyQueueRead(BaseModel):
+    id: int
+    order_id: int
+    order_number: Optional[str] = None
+    customer_name: Optional[str] = None
+    status: str
+    attempts: int
+    last_error: Optional[str] = None
+    tally_xml: str
+    sync_timestamp: Optional[datetime] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+# Audit Log Schema
+class AuditLogRead(BaseModel):
+    id: int
+    entity_type: str
+    entity_id: Optional[int] = None
+    action: str
+    user_name: Optional[str] = None
+    details: Optional[str] = None
+    timestamp: datetime
+
+    class Config:
+        from_attributes = True
+
+# Voice UX Schemas
+class ClarificationOption(BaseModel):
+    field: str  # 'product', 'customer', 'warehouse', 'quantity'
+    label: str
+    value: Any
+    detail: Optional[str] = None
+    confidence: float = 0.0
+
+class StockValidationDetail(BaseModel):
+    product_id: int
+    sku: str
+    requested_qty: int
+    available_stock: int
+    on_hand: int
+    reserved: int
+    damaged: int
+    blocked: int
+    is_sufficient: bool
+    alternative_warehouses: List[Dict[str, Any]] = []
+
+class CreditValidationDetail(BaseModel):
+    customer_id: int
+    credit_limit: Decimal
+    outstanding_balance: Decimal
+    order_amount: Decimal
+    projected_balance: Decimal
+    breach_amount: Decimal
+    is_breached: bool
+    requires_approval: bool
+
+class VoiceProcessRequest(BaseModel):
+    text: str
+    session_id: Optional[str] = None
+    existing_draft: Optional[OrderDraft] = None
+    selected_warehouse_id: Optional[int] = None
+    user_id: int = 1
+
+class VoiceProcessResponse(BaseModel):
+    step: str  # TRANSCRIBING, PARSING, RESOLVING, VALIDATING, CLARIFICATION, APPROVAL_PENDING, REVIEW, COMMITTED, FAILED
+    speech_response: str
+    transcript: str
+    normalized_text: str
+    intent: str  # CREATE_ORDER, STOCK_ENQUIRY, BALANCE_ENQUIRY, STATUS_CHECK, CORRECTION, CANCEL
+    draft: OrderDraft
+    clarifications: List[ClarificationOption] = []
+    stock_validation: Optional[StockValidationDetail] = None
+    credit_validation: Optional[CreditValidationDetail] = None
+    validation_passed: bool = False
+    validation_messages: List[str] = []
+    can_confirm: bool = False
+    requires_approval: bool = False

@@ -1,0 +1,226 @@
+import React, { useState, useEffect } from 'react';
+import {
+  RefreshCw, Code, CheckCircle2, AlertCircle, Play,
+  Copy, Check, FileCode, Shield, Layers, Server
+} from 'lucide-react';
+import { TallyQueueItem } from '../types';
+import { fetchTallyQueue, syncTallyEntry, fetchTallyReconciliation } from '../services/api';
+
+export const TallySync: React.FC = () => {
+  const [queue, setQueue] = useState<TallyQueueItem[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [selectedXml, setSelectedXml] = useState<string | null>(null);
+  const [simulateFailure, setSimulateFailure] = useState<boolean>(false);
+  const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [copied, setCopied] = useState<boolean>(false);
+  const [reconciliation, setReconciliation] = useState<any>(null);
+
+  const loadData = () => {
+    setLoading(true);
+    Promise.all([fetchTallyQueue(), fetchTallyReconciliation()])
+      .then(([qData, rData]) => {
+        setQueue(qData);
+        setReconciliation(rData);
+        setLoading(false);
+      })
+      .catch(err => {
+        console.error(err);
+        setLoading(false);
+      });
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const handleSyncItem = async (queueId: number) => {
+    setSyncingId(queueId);
+    try {
+      await syncTallyEntry(queueId, simulateFailure);
+      setSyncingId(null);
+      loadData();
+    } catch (err: any) {
+      setSyncingId(null);
+      loadData();
+    }
+  };
+
+  const handleCopyXml = (text: string) => {
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Simulation Banner */}
+      <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+        <div className="flex items-center space-x-2 text-blue-900">
+          <Server className="w-5 h-5 text-blue-600 shrink-0" />
+          <div>
+            <span className="font-extrabold uppercase">Tally Prime XML Integration (Simulated Broker)</span>
+            <p className="text-blue-700 text-[11px] mt-0.5">
+              Generates compliant Tally XML envelopes (Vouchers: Sales Order) with Party Ledger and Inventory entries.
+            </p>
+          </div>
+        </div>
+
+        {/* Simulate Failure Toggle */}
+        <div className="flex items-center space-x-2 bg-white px-3 py-1.5 rounded-lg border border-blue-200">
+          <span className="font-semibold text-slate-700">Simulate Network Error:</span>
+          <button
+            onClick={() => setSimulateFailure(!simulateFailure)}
+            className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
+              simulateFailure ? 'bg-red-500' : 'bg-slate-300'
+            }`}
+          >
+            <div className={`w-4 h-4 rounded-full bg-white transition-transform ${
+              simulateFailure ? 'translate-x-4' : 'translate-x-0'
+            }`} />
+          </button>
+        </div>
+      </div>
+
+      {/* Reconciliation Stats Card */}
+      {reconciliation && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm text-xs">
+            <span className="text-slate-400 font-bold block uppercase text-[10px]">Total Queued</span>
+            <span className="text-xl font-black text-slate-900 mt-1 block">{reconciliation.total_queued}</span>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm text-xs">
+            <span className="text-emerald-600 font-bold block uppercase text-[10px]">Synced Successfully</span>
+            <span className="text-xl font-black text-emerald-700 mt-1 block">{reconciliation.synced}</span>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm text-xs">
+            <span className="text-red-500 font-bold block uppercase text-[10px]">Failed (Pending Retry)</span>
+            <span className="text-xl font-black text-red-600 mt-1 block">{reconciliation.failed}</span>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm text-xs">
+            <span className="text-blue-600 font-bold block uppercase text-[10px]">Sync Health</span>
+            <span className="text-xl font-black text-blue-700 mt-1 block">{reconciliation.sync_health_percentage}%</span>
+          </div>
+        </div>
+      )}
+
+      {/* Queue Table */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex justify-between items-center">
+          <h2 className="text-sm font-bold text-slate-900">Durable Tally Sync Queue</h2>
+          <button
+            onClick={loadData}
+            className="p-1.5 text-slate-500 hover:text-slate-800 rounded-lg hover:bg-slate-50"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase font-bold text-[11px]">
+              <tr>
+                <th className="py-3 px-4">Queue ID</th>
+                <th className="py-3 px-4">Order #</th>
+                <th className="py-3 px-4">Customer</th>
+                <th className="py-3 px-4">Attempts</th>
+                <th className="py-3 px-4">Sync Status</th>
+                <th className="py-3 px-4">Last Error</th>
+                <th className="py-3 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-400">Loading queue...</td>
+                </tr>
+              ) : queue.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-400">Queue is empty.</td>
+                </tr>
+              ) : (
+                queue.map(item => (
+                  <tr key={item.id} className="hover:bg-slate-50/80">
+                    <td className="py-3 px-4 font-mono font-bold text-slate-500">#{item.id}</td>
+                    <td className="py-3 px-4 font-mono font-bold text-slate-900">{item.order_number}</td>
+                    <td className="py-3 px-4 font-bold text-slate-800">{item.customer_name}</td>
+                    <td className="py-3 px-4 text-slate-600 font-semibold">{item.attempts}</td>
+                    <td className="py-3 px-4">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                        item.status === 'SYNCED'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : item.status === 'FAILED'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {item.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-red-600 font-mono text-[10px] max-w-xs truncate">
+                      {item.last_error || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-right space-x-2">
+                      <button
+                        onClick={() => setSelectedXml(item.tally_xml)}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold inline-flex items-center space-x-1"
+                      >
+                        <Code className="w-3 h-3" />
+                        <span>Inspect XML</span>
+                      </button>
+
+                      {item.status !== 'SYNCED' && (
+                        <button
+                          onClick={() => handleSyncItem(item.id)}
+                          disabled={syncingId === item.id}
+                          className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs font-bold inline-flex items-center space-x-1"
+                        >
+                          {syncingId === item.id ? (
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Play className="w-3 h-3" />
+                          )}
+                          <span>Sync Now</span>
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* XML Viewer Modal */}
+      {selectedXml && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
+              <div className="flex items-center space-x-2">
+                <FileCode className="w-4 h-4 text-blue-600" />
+                <span className="font-black text-slate-900 text-sm">Generated Tally XML Envelope</span>
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  onClick={() => handleCopyXml(selectedXml)}
+                  className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center space-x-1"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copied ? 'Copied!' : 'Copy XML'}</span>
+                </button>
+                <button
+                  onClick={() => setSelectedXml(null)}
+                  className="px-3 py-1.5 bg-slate-200 rounded-lg text-xs font-bold text-slate-700 hover:bg-slate-300"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <pre className="p-4 bg-slate-950 text-slate-100 font-mono text-xs overflow-auto flex-1 leading-relaxed">
+              {selectedXml}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
