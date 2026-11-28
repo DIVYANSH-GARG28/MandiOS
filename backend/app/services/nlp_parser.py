@@ -154,6 +154,7 @@ PHONETIC_REPLACEMENTS = {
     "wott": "watt",
     "vaat": "watt",
     "bavana": "bawana",
+    "bhayana": "bawana",
     "bhagirat": "bhagirath",
     "pachas": "pachaas",
     "pichas": "pachaas",

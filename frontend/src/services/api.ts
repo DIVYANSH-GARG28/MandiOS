@@ -186,6 +186,33 @@ export async function cancelServerDraft(draftId: string): Promise<void> {
   await apiFetch(`/voice/drafts/${draftId}`, { method: 'DELETE' });
 }
 
+export interface TranscribeAudioResponse {
+  transcript: string;
+  language: string;
+  confidence: number;
+  vad_speech_ratio: number;
+  duration_ms: number;
+  engine_latency_ms: number;
+  provider: string;
+  no_speech: boolean;
+  retention_deleted: boolean;
+}
+
+export async function transcribeAudioBlob(file: Blob, filename: string = 'recording.wav', language: string = 'auto'): Promise<TranscribeAudioResponse> {
+  const formData = new FormData();
+  formData.append('file', file, filename);
+  formData.append('language', language);
+  const res = await apiFetch('/voice/transcribe', {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Audio transcription failed' }));
+    throw new Error(err.detail || 'Audio transcription failed');
+  }
+  return res.json();
+}
+
 export async function fetchOrders(status?: string, customerId?: number, warehouseId?: number): Promise<Order[]> {
   const params = new URLSearchParams();
   if (status) params.append('status', status);

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
+import { SpeechManager } from '../services/speech';
 
 const mockUsers = [
   { id: 1, username: 'operator', full_name: 'Rajesh Kumar', role: 'operator', is_active: true },
@@ -281,5 +282,38 @@ describe('MandiFlow OS — Auth, 8-Screen Architecture & Confirmation Safety', (
       expect(screen.queryByText('HAVL-36W-CW-BAT')).not.toBeInTheDocument();
       expect(screen.getByText('PHIL-18W-CW-PNL')).toBeInTheDocument();
     });
+  });
+
+  it('enforces mutual recording/TTS lock in SpeechManager', () => {
+    const cancelSpy = vi.spyOn(window.speechSynthesis, 'cancel');
+    const speakSpy = vi.spyOn(window.speechSynthesis, 'speak');
+    const fakeRecStart = vi.fn();
+    const fakeRecStop = vi.fn();
+    (window as any).SpeechRecognition = class {
+      continuous = false;
+      interimResults = false;
+      lang = '';
+      start = fakeRecStart;
+      stop = fakeRecStop;
+    };
+
+    const mgr = new SpeechManager();
+    mgr.speak('Namaste');
+    expect(mgr.getIsSpeaking()).toBe(true);
+    expect(speakSpy).toHaveBeenCalledTimes(1);
+
+    // Starting microphone while speaking must cancel active TTS first
+    const started = mgr.startListening();
+    expect(started).toBe(true);
+    expect(mgr.getIsSpeaking()).toBe(false);
+    expect(mgr.getIsListening()).toBe(true);
+    expect(cancelSpy).toHaveBeenCalled();
+
+    // Calling speak while listening must stop listening first
+    mgr.speak('Stopped listening');
+    expect(mgr.getIsListening()).toBe(false);
+    expect(fakeRecStop).toHaveBeenCalledTimes(1);
+
+    delete (window as any).SpeechRecognition;
   });
 });

@@ -18,6 +18,7 @@ import {
   cancelServerDraft,
   fetchCustomerHistory,
   CustomerHistoryResponse,
+  transcribeAudioBlob,
 } from '../services/api';
 import { speechManager } from '../services/speech';
 
@@ -80,7 +81,11 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   onConsumeInitialQuery,
 }) => {
   const [isListening, setIsListening] = useState<boolean>(false);
+  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState<boolean>(false);
   const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const [voiceStep, setVoiceStep] = useState<VoiceProcessResponse['step']>('IDLE');
   const [editableTranscript, setEditableTranscript] = useState<string>('');
   const [typedInput, setTypedInput] = useState<string>('');
@@ -261,6 +266,9 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
         } else if (voiceStepRef.current === 'LISTENING') {
           setVoiceStep('TRANSCRIBING');
         }
+      },
+      (speaking: boolean) => {
+        setIsSpeaking(speaking);
       }
     );
 
@@ -306,10 +314,10 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
 
   const handleToggleMic = () => {
     setVoiceError(null);
+    if (isSpeaking) {
+      speechManager.cancelSpeaking();
+    }
     if (!isListening) {
-      if (voiceStep === 'IDLE') {
-        speechManager.speak('Namaste! Apna order boliye.');
-      }
       speechManager.startListening();
     } else {
       speechManager.stopListening();
@@ -319,6 +327,75 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
         setVoiceStep('FAILED');
         setSpeechFeedback('Awaaz clear nahi aayi. Dobara boliye ya manually edit karein.');
       }
+    }
+  };
+
+  const handleToggleLocalAudioCapture = async () => {
+    setVoiceError(null);
+    if (isSpeaking) speechManager.cancelSpeaking();
+
+    if (isRecordingAudio && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecordingAudio(false);
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceError('Browser audio recording supported nahi hai. Local audio file upload ya typing use karein.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev: BlobEvent) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size === 0) return;
+        setVoiceStep('TRANSCRIBING');
+        try {
+          const stt = await transcribeAudioBlob(blob, 'mic-note.webm');
+          if (stt.no_speech || !stt.transcript.trim()) {
+            setVoiceStep('FAILED');
+            setSpeechFeedback('Awaaz clear nahi aayi (no speech detected).');
+            return;
+          }
+          setEditableTranscript(stt.transcript);
+          handleExecuteInstruction(stt.transcript);
+        } catch (err: any) {
+          setVoiceStep('FAILED');
+          setVoiceError(err.message || 'Local STT transcription failed');
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingAudio(true);
+      setVoiceStep('LISTENING');
+    } catch {
+      setVoiceError('Microphone access denied. Type ya upload audio file karein.');
+    }
+  };
+
+  const handleUploadAudioFile = async (file: File) => {
+    setVoiceError(null);
+    if (isSpeaking) speechManager.cancelSpeaking();
+    setVoiceStep('TRANSCRIBING');
+    try {
+      const stt = await transcribeAudioBlob(file, file.name);
+      if (stt.no_speech || !stt.transcript.trim()) {
+        setVoiceStep('FAILED');
+        setSpeechFeedback('Audio mein clear speech nahi mili.');
+        return;
+      }
+      setEditableTranscript(stt.transcript);
+      await handleExecuteInstruction(stt.transcript);
+    } catch (err: any) {
+      setVoiceStep('FAILED');
+      setVoiceError(err.message || 'Audio upload transcription failed');
     }
   };
 
@@ -573,9 +650,35 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
             </button>
 
             <span className="mt-3 text-sm font-bold text-slate-800">
-              {isListening ? 'Suniye... Bolna band karne par tap karein' : 'Tap to Speak (Hindi / Hinglish / English)'}
+              {isListening || isRecordingAudio ? 'Suniye... Bolna band karne par tap karein' : isSpeaking ? 'System bol raha hai (tap mic to interrupt)' : 'Tap to Speak (Hindi / Hinglish / English)'}
             </span>
-            <p className="text-xs text-slate-500 max-w-md mt-1">
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleLocalAudioCapture}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                  isRecordingAudio
+                    ? 'bg-red-50 border-red-300 text-red-700'
+                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                {isRecordingAudio ? 'Stop Offline Whisper Rec' : 'Offline Whisper Mic'}
+              </button>
+              <label className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer">
+                Upload Voice Note (.wav/.webm)
+                <input
+                  type="file"
+                  accept=".wav,.webm,.ogg,.mp3,.m4a,.mp4,.aac,audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleUploadAudioFile(f);
+                    e.currentTarget.value = '';
+                  }}
+                />
+              </label>
+            </div>
+            <p className="text-xs text-slate-500 max-w-md mt-2">
               "Sharma Traders ke liye 50 Philips 18 watt cool white panels ka order banao, Bawana godown se."
             </p>
 

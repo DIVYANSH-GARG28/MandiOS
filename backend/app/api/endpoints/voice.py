@@ -1,5 +1,5 @@
 from typing import Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -13,6 +13,7 @@ from app.schemas.schemas import (
     VoiceProcessResponse,
 )
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
+from app.services.speech_service import transcribe_uploaded_audio
 from app.services.voice_service import DraftConflictError, DraftNotFoundError, VoiceService
 from app.api.endpoints.orders import _serialize_order
 
@@ -37,6 +38,20 @@ class DraftConfirmRequest(BaseModel):
     idempotency_key: Optional[str] = None
     expected_version: Optional[int] = None
     voice_transcript: Optional[str] = None
+
+
+@router.post("/transcribe")
+async def transcribe_voice_audio(
+    file: UploadFile = File(...),
+    language: Optional[str] = Form(default="auto"),
+    _user: User = Depends(require_roles("operator", "owner")),
+):
+    content = await file.read()
+    try:
+        result = transcribe_uploaded_audio(content, file.filename or "audio.wav", language_hint=language)
+        return result.model_dump()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/process", response_model=VoiceProcessResponse)
