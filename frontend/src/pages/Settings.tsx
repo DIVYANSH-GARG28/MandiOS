@@ -4,7 +4,7 @@ import {
   Server, CheckCircle2, AlertTriangle, Upload, Download,
   Trash2, Sparkles, Lock
 } from 'lucide-react';
-import { Warehouse, User } from '../types';
+import { Warehouse, User, BusinessRule } from '../types';
 import { speechManager } from '../services/speech';
 import {
   loginUser,
@@ -14,6 +14,8 @@ import {
   loadSampleCatalog,
   resetDemoDatabase,
   downloadCsvTemplate,
+  fetchBusinessRules,
+  updateBusinessRules,
 } from '../services/api';
 
 interface SettingsProps {
@@ -40,6 +42,9 @@ export const Settings: React.FC<SettingsProps> = ({
   const [uploadResult, setUploadResult] = useState<any>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [rules, setRules] = useState<BusinessRule | null>(null);
+  const [rulesStatus, setRulesStatus] = useState<string | null>(null);
+  const [rulesError, setRulesError] = useState<string | null>(null);
 
   const speechSupported = speechManager.checkSupport();
   const isOwner = currentUser.role === 'owner';
@@ -52,7 +57,32 @@ export const Settings: React.FC<SettingsProps> = ({
 
   useEffect(() => {
     loadOnboardingStatus();
+    fetchBusinessRules()
+      .then(r => setRules(r))
+      .catch(() => {});
   }, []);
+
+  const handleSaveRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rules) return;
+    setRulesError(null);
+    setRulesStatus(null);
+    try {
+      const updated = await updateBusinessRules({
+        routine_max_order_amount: Number(rules.routine_max_order_amount),
+        allowed_routine_tiers: rules.allowed_routine_tiers,
+        credit_breach_requires_approval: rules.credit_breach_requires_approval,
+        max_discount_pct: Number(rules.max_discount_pct),
+        allow_partial_fulfillment: rules.allow_partial_fulfillment,
+        approval_expiry_hours: Number(rules.approval_expiry_hours),
+        max_stock_age_hours: Number(rules.max_stock_age_hours),
+      });
+      setRules(updated);
+      setRulesStatus(`Policy saved as v${updated.version}`);
+    } catch (err: any) {
+      setRulesError(err.message || 'Failed to save rules');
+    }
+  };
 
   const handleTestTTS = () => {
     setTestSpeechStatus('Speaking...');
@@ -423,6 +453,96 @@ export const Settings: React.FC<SettingsProps> = ({
           </div>
         )}
       </div>
+
+      {/* Risk & Approval Business Rules (Owner-Editable Policy) */}
+      {rules && (
+        <form onSubmit={handleSaveRules} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Owner Risk & Business Policy Rules</h2>
+              <p className="text-xs text-slate-500">
+                Active Policy Version: <strong className="font-mono">v{rules.version}</strong> • Controls 3-way risk routing
+              </p>
+            </div>
+            {rulesStatus && <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg">{rulesStatus}</span>}
+            {rulesError && <span className="text-xs font-bold text-red-700 bg-red-50 px-2.5 py-1 rounded-lg">{rulesError}</span>}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <label className="block space-y-1">
+              <span className="font-bold text-slate-600">Routine Order Cap (₹)</span>
+              <input
+                type="number"
+                disabled={!isOwner}
+                value={rules.routine_max_order_amount}
+                onChange={(e) => setRules({ ...rules, routine_max_order_amount: Number(e.target.value) })}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-bold text-slate-600">Allowed Routine Tiers</span>
+              <input
+                type="text"
+                disabled={!isOwner}
+                value={rules.allowed_routine_tiers}
+                onChange={(e) => setRules({ ...rules, allowed_routine_tiers: e.target.value })}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-bold text-slate-600">Approval Expiry (Hours)</span>
+              <input
+                type="number"
+                disabled={!isOwner}
+                value={rules.approval_expiry_hours}
+                onChange={(e) => setRules({ ...rules, approval_expiry_hours: Number(e.target.value) })}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-bold text-slate-600">Max Stock Age (Hours)</span>
+              <input
+                type="number"
+                disabled={!isOwner}
+                value={rules.max_stock_age_hours}
+                onChange={(e) => setRules({ ...rules, max_stock_age_hours: Number(e.target.value) })}
+                className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-900"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+            <div className="flex flex-wrap gap-4">
+              <label className="inline-flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  disabled={!isOwner}
+                  checked={rules.credit_breach_requires_approval}
+                  onChange={(e) => setRules({ ...rules, credit_breach_requires_approval: e.target.checked })}
+                />
+                <span className="font-semibold text-slate-700">Credit breach requires Owner approval</span>
+              </label>
+              <label className="inline-flex items-center space-x-2">
+                <input
+                  type="checkbox"
+                  disabled={!isOwner}
+                  checked={rules.allow_partial_fulfillment}
+                  onChange={(e) => setRules({ ...rules, allow_partial_fulfillment: e.target.checked })}
+                />
+                <span className="font-semibold text-slate-700">Allow partial fulfillment suggestions</span>
+              </label>
+            </div>
+            {isOwner && (
+              <button
+                type="submit"
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold"
+              >
+                Save Policy Rules
+              </button>
+            )}
+          </div>
+        </form>
+      )}
     </div>
   );
 };

@@ -151,6 +151,21 @@ export interface VoiceProcessResponse {
   validation_messages: string[];
   can_confirm: boolean;
   requires_approval: boolean;
+  risk_tier?: 'LOW_RISK_ROUTINE' | 'CLARIFICATION_REQUIRED' | 'HIGH_RISK_EXCEPTION';
+  risk_reasons?: string[];
+}
+
+export interface BusinessRule {
+  id: number;
+  distributor_id: number;
+  version: number;
+  routine_max_order_amount: number;
+  allowed_routine_tiers: string;
+  credit_breach_requires_approval: boolean;
+  max_discount_pct: number;
+  allow_partial_fulfillment: boolean;
+  approval_expiry_hours: number;
+  max_stock_age_hours: number;
 }
 
 export interface OrderItem {

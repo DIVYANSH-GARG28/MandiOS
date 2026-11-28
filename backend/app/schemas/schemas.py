@@ -290,3 +290,30 @@ class VoiceProcessResponse(BaseModel):
     validation_messages: List[str] = []
     can_confirm: bool = False
     requires_approval: bool = False
+    risk_tier: str = "LOW_RISK_ROUTINE"
+    risk_reasons: List[str] = []
+
+
+class BusinessRuleRead(BaseModel):
+    id: int
+    distributor_id: int
+    version: int
+    routine_max_order_amount: Decimal
+    allowed_routine_tiers: str
+    credit_breach_requires_approval: bool
+    max_discount_pct: Decimal
+    allow_partial_fulfillment: bool
+    approval_expiry_hours: int
+    max_stock_age_hours: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BusinessRuleUpdate(BaseModel):
+    routine_max_order_amount: Decimal = Field(..., gt=0, le=100_000_000)
+    allowed_routine_tiers: str = Field(..., min_length=1, max_length=40)
+    credit_breach_requires_approval: bool = True
+    max_discount_pct: Decimal = Field(..., ge=0, le=50)
+    allow_partial_fulfillment: bool = True
+    approval_expiry_hours: int = Field(..., ge=1, le=720)
+    max_stock_age_hours: int = Field(..., ge=1, le=8760)

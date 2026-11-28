@@ -8,6 +8,7 @@ from app.core.database import begin_immediate_write, get_db
 from app.core.security import require_roles, verify_pin
 from app.models.models import ApprovalRequest, Order, User, Customer, AuditLog, Inventory
 from app.schemas.schemas import ApprovalRequestRead, ApprovalActionRequest
+from app.services.policy_service import get_or_create_business_rules
 from app.services.tally_service import generate_tally_sales_order_xml, enqueue_tally_sync
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
@@ -86,6 +87,17 @@ def process_approval_action(
     # Version-bound optimistic concurrency check
     if approval.order_version != order.version:
         raise HTTPException(status_code=409, detail="Order version mismatch. Order was modified since request.")
+
+    # Policy-snapshot & expiry validation
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    if approval.expires_at and approval.expires_at.replace(tzinfo=None) < now_naive:
+        raise HTTPException(status_code=409, detail="Stale approval: authorization window has expired.")
+    current_rule = get_or_create_business_rules(db, owner.distributor_id)
+    if approval.policy_version is not None and current_rule.version != approval.policy_version and req.action == "APPROVE":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Stale approval snapshot: business policy changed from v{approval.policy_version} to v{current_rule.version}.",
+        )
 
     approval.reviewed_by_id = owner.id
     approval.reviewed_at = datetime.now(timezone.utc)

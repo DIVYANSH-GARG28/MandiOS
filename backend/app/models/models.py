@@ -222,6 +222,9 @@ class ApprovalRequest(Base):
     order_amount = Column(Numeric(12, 2), nullable=False)
     reason = Column(Text, nullable=False)
     order_version = Column(Integer, nullable=False)
+    policy_version = Column(Integer, nullable=True)
+    policy_snapshot_json = Column(Text, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
     owner_notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     reviewed_at = Column(DateTime, nullable=True)
@@ -300,3 +303,23 @@ class IntakeEvent(Base):
     processing_state = Column(String(30), default="RECEIVED", nullable=False)
     draft_id = Column(String(36), ForeignKey("order_drafts.id"), nullable=True)
     created_at = Column(DateTime, default=utcnow)
+
+
+class BusinessRule(Base):
+    __tablename__ = "business_rules"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", name="uq_distributor_business_rule"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    version = Column(Integer, default=1, nullable=False)
+    routine_max_order_amount = Column(Numeric(12, 2), default=Decimal("100000.00"), nullable=False)
+    allowed_routine_tiers = Column(String(40), default="A,B", nullable=False)
+    credit_breach_requires_approval = Column(Boolean, default=True, nullable=False)
+    max_discount_pct = Column(Numeric(5, 2), default=Decimal("5.00"), nullable=False)
+    allow_partial_fulfillment = Column(Boolean, default=True, nullable=False)
+    approval_expiry_hours = Column(Integer, default=24, nullable=False)
+    max_stock_age_hours = Column(Integer, default=168, nullable=False)
+    updated_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

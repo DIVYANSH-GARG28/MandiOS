@@ -15,6 +15,7 @@ from app.schemas.schemas import (
     VoiceProcessResponse,
 )
 from app.services.catalog_matcher import CatalogMatcher
+from app.services.policy_service import evaluate_order_risk
 from app.services.nlp_parser import (
     extract_brand,
     extract_category,
@@ -366,13 +367,27 @@ class VoiceService:
                 speech_parts.append(f"Sabhi {len(draft.items)} items ({total_pcs} pieces total) stock mein available hain.")
             validation_messages.append(f"Stock verified in {draft.warehouse_name}.")
 
-        requires_approval = bool(credit_res["is_breached"])
+        customer_obj = self.db.query(Customer).filter(
+            Customer.id == draft.customer_id,
+            Customer.distributor_id == self.distributor_id,
+        ).first()
+        policy_eval = evaluate_order_risk(
+            self.db,
+            distributor_id=self.distributor_id,
+            customer=customer_obj,
+            total_amount=draft.total_amount,
+            stock_sufficient=all_stock_ok,
+        )
+        requires_approval = policy_eval.requires_approval
         if requires_approval:
-            speech_parts.append(
-                f"Credit limit breach: ₹{credit_res['outstanding_balance']:,.2f} outstanding plus "
-                f"₹{draft.total_amount:,.2f} against ₹{credit_res['credit_limit']:,.2f} limit requires owner approval."
-            )
-            validation_messages.append("Credit limit exceeded. Owner approval required.")
+            if credit_res["is_breached"]:
+                speech_parts.append(
+                    f"Credit limit breach: ₹{credit_res['outstanding_balance']:,.2f} outstanding plus "
+                    f"₹{draft.total_amount:,.2f} against ₹{credit_res['credit_limit']:,.2f} limit requires owner approval."
+                )
+            else:
+                speech_parts.append(f"Policy rule ({'; '.join(policy_eval.risk_reasons)}) ke kaaran owner approval zaroori hai.")
+            validation_messages.extend(policy_eval.risk_reasons)
         else:
             speech_parts.append("Credit verified hai.")
             validation_messages.append("Credit check passed.")
@@ -411,6 +426,8 @@ class VoiceService:
             validation_messages=validation_messages,
             can_confirm=can_confirm,
             requires_approval=requires_approval,
+            risk_tier=policy_eval.risk_tier,
+            risk_reasons=policy_eval.risk_reasons,
         )
 
     def _resolve_single_clause(

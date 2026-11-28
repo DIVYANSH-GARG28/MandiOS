@@ -461,6 +461,25 @@ export async function fetchDemoUsers(): Promise<User[]> {
   return res.json();
 }
 
+export async function fetchBusinessRules(): Promise<import('../types').BusinessRule> {
+  const res = await apiFetch('/settings/business-rules');
+  if (!res.ok) throw new Error('Failed to fetch business rules');
+  return res.json();
+}
+
+export async function updateBusinessRules(payload: Omit<import('../types').BusinessRule, 'id' | 'distributor_id' | 'version'>): Promise<import('../types').BusinessRule> {
+  const res = await apiFetch('/settings/business-rules', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to update business rules' }));
+    throw new Error(err.detail || 'Failed to update business rules');
+  }
+  return res.json();
+}
+
 export async function fetchOnboardingStatus(): Promise<any> {
   const res = await apiFetch('/onboarding/status');
   if (!res.ok) throw new Error('Failed to fetch onboarding status');

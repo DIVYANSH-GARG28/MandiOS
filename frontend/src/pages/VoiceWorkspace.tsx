@@ -105,6 +105,8 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   const [creditValidation, setCreditValidation] = useState<CreditValidationDetail | null>(null);
   const [validationPassed, setValidationPassed] = useState<boolean>(false);
   const [requiresApproval, setRequiresApproval] = useState<boolean>(false);
+  const [riskTier, setRiskTier] = useState<string>('LOW_RISK_ROUTINE');
+  const [riskReasons, setRiskReasons] = useState<string[]>([]);
   const [canConfirm, setCanConfirm] = useState<boolean>(false);
   const [isCommitting, setIsCommitting] = useState<boolean>(false);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
@@ -186,6 +188,8 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     setCreditValidation(response.credit_validation || null);
     setValidationPassed(response.validation_passed);
     setRequiresApproval(response.requires_approval);
+    setRiskTier(response.risk_tier || (response.requires_approval ? 'HIGH_RISK_EXCEPTION' : 'LOW_RISK_ROUTINE'));
+    setRiskReasons(response.risk_reasons || []);
     setCanConfirm(response.can_confirm);
     // Preserve editable transcript when input failed / unclear so user can manually fix it
     if (response.step === 'FAILED') {
@@ -962,8 +966,26 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <span className="text-xs font-semibold text-slate-400 uppercase">Live Sales Draft</span>
+                <div className="flex items-center space-x-2">
+                  <span className="text-xs font-semibold text-slate-400 uppercase">Live Sales Draft</span>
+                  {draft.items.length > 0 && (
+                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                      riskTier === 'HIGH_RISK_EXCEPTION'
+                        ? 'bg-amber-100 text-amber-800'
+                        : riskTier === 'CLARIFICATION_REQUIRED'
+                        ? 'bg-purple-100 text-purple-800'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}>
+                      {riskTier}
+                    </span>
+                  )}
+                </div>
                 <h2 className="text-base font-black text-slate-900">Transaction Summary</h2>
+                {riskReasons.length > 0 && draft.items.length > 0 && (
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    {riskReasons.join(' • ')}
+                  </div>
+                )}
               </div>
               <button
                 onClick={handleResetDraft}

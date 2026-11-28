@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Dict, Any, List, Optional
 from sqlalchemy import update
@@ -18,6 +18,7 @@ from app.models.models import (
     AuditLog,
     User,
 )
+from app.services.policy_service import evaluate_order_risk
 from app.services.tally_service import generate_tally_sales_order_xml, enqueue_tally_sync
 
 TWO_PLACES = Decimal("0.01")
@@ -233,6 +234,7 @@ class OrderService:
                 aggregated_by_product[pid] = (prev_prod, prev_qty + it["quantity"])
 
             # Deterministic lock/check ordering by product_id prevents deadlocks
+            locked_inventories: List[Inventory] = []
             for pid in sorted(aggregated_by_product.keys()):
                 prod, total_qty = aggregated_by_product[pid]
                 inv = (
@@ -251,6 +253,7 @@ class OrderService:
                         f"Insufficient available stock for {prod.sku} in {warehouse.name}: "
                         f"requested {total_qty} pcs, available {available} pcs."
                     )
+                locked_inventories.append(inv)
 
                 cas_inv = self.db.execute(
                     update(Inventory)
@@ -271,16 +274,28 @@ class OrderService:
                     )
                 self.db.expire(inv)
 
-            # Re-read fresh customer credit balance inside write transaction
+            # Re-read fresh customer credit balance & policy rules inside write transaction
             customer = (
                 self.db.query(Customer)
                 .filter(Customer.id == customer_id, Customer.distributor_id == dist_id)
                 .with_for_update()
                 .first()
             )
+            policy_eval = evaluate_order_risk(
+                self.db,
+                distributor_id=dist_id,
+                customer=customer,
+                total_amount=total_amount,
+                stock_sufficient=True,
+                inventories=locked_inventories,
+            )
+            if policy_eval.risk_tier == "CLARIFICATION_REQUIRED":
+                raise ValueError("; ".join(policy_eval.risk_reasons))
+
             projected_balance = customer.outstanding_balance + total_amount
-            requires_approval = projected_balance > customer.credit_limit
+            requires_approval = policy_eval.requires_approval
             breach_amount = max(Decimal("0.00"), projected_balance - customer.credit_limit)
+            combined_reason = "; ".join(policy_eval.risk_reasons)
 
             order_status = "PENDING_APPROVAL" if (requires_approval and not force_with_approval) else "CONFIRMED"
 
@@ -298,7 +313,7 @@ class OrderService:
                 created_by_id=user_id,
                 voice_transcript=voice_transcript,
                 approval_required=requires_approval,
-                approval_reason=f"Credit limit breach of ₹{breach_amount:,.2f}" if requires_approval else None,
+                approval_reason=combined_reason if requires_approval else None,
                 idempotency_key=idempotency_key,
                 payload_hash=payload_hash,
                 version=1,
@@ -320,6 +335,9 @@ class OrderService:
                 ))
 
             if order_status == "PENDING_APPROVAL":
+                expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
+                    hours=policy_eval.approval_expiry_hours
+                )
                 self.db.add(ApprovalRequest(
                     distributor_id=dist_id,
                     order_id=order.id,
@@ -331,10 +349,13 @@ class OrderService:
                     current_outstanding=customer.outstanding_balance,
                     order_amount=total_amount,
                     reason=(
-                        f"Order total ₹{total_amount:,.2f} causes outstanding balance to reach "
-                        f"₹{projected_balance:,.2f}, breaching credit limit of ₹{customer.credit_limit:,.2f}."
+                        f"{combined_reason}. Order ₹{total_amount:,.2f}, projected balance ₹{projected_balance:,.2f} "
+                        f"vs limit ₹{customer.credit_limit:,.2f}."
                     ),
                     order_version=order.version,
+                    policy_version=policy_eval.policy_version,
+                    policy_snapshot_json=policy_eval.policy_snapshot_json,
+                    expires_at=expires_at,
                 ))
             else:
                 cust_stmt = (
