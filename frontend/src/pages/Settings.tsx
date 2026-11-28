@@ -6,14 +6,21 @@ import {
 } from 'lucide-react';
 import { Warehouse, User } from '../types';
 import { speechManager } from '../services/speech';
-import { loginUser, verifySession } from '../services/api';
+import {
+  loginUser,
+  verifySession,
+  fetchOnboardingStatus,
+  uploadOnboardingCsv,
+  loadSampleCatalog,
+  resetDemoDatabase,
+  downloadCsvTemplate,
+} from '../services/api';
 
 interface SettingsProps {
   warehouses: Warehouse[];
   users: User[];
   currentUser: User;
   onUserChange: (user: User, token?: string) => void;
-  sessionToken: string | null;
   onSessionExpired: () => void;
 }
 
@@ -22,7 +29,6 @@ export const Settings: React.FC<SettingsProps> = ({
   users,
   currentUser,
   onUserChange,
-  sessionToken,
   onSessionExpired,
 }) => {
   const [testSpeechStatus, setTestSpeechStatus] = useState<string | null>(null);
@@ -30,17 +36,16 @@ export const Settings: React.FC<SettingsProps> = ({
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // CSV Onboarding state (integrated here instead of a separate duplicate screen)
   const [onboardingStatus, setOnboardingStatus] = useState<any>(null);
   const [uploadResult, setUploadResult] = useState<any>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
 
   const speechSupported = speechManager.checkSupport();
+  const isOwner = currentUser.role === 'owner';
 
   const loadOnboardingStatus = () => {
-    fetch('/api/v1/onboarding/status')
-      .then(r => r.json())
+    fetchOnboardingStatus()
       .then(d => setOnboardingStatus(d))
       .catch(() => {});
   };
@@ -62,12 +67,13 @@ export const Settings: React.FC<SettingsProps> = ({
     setAuthMessage(null);
     const pin = pinInputs[u.username] || '';
     if (!pin) {
-      setAuthError(`Enter PIN for ${u.username} (Demo PIN: ${u.role === 'owner' ? '9999' : u.role === 'accountant' ? '5678' : '1234'})`);
+      setAuthError(`Enter security PIN for ${u.username}.`);
       return;
     }
     try {
       const res = await loginUser(u.username, pin);
-      onUserChange(res.user as User, res.token);
+      setPinInputs(prev => ({ ...prev, [u.username]: '' }));
+      onUserChange(res.user, res.token);
       setAuthMessage(`Authenticated as ${res.user.full_name} (${res.user.role.toUpperCase()})`);
     } catch (err: any) {
       setAuthError(err.message || 'Authentication failed');
@@ -77,13 +83,9 @@ export const Settings: React.FC<SettingsProps> = ({
   const handleVerifySession = async () => {
     setAuthError(null);
     setAuthMessage(null);
-    if (!sessionToken) {
-      setAuthError('No active signed session token. Authenticate with PIN below.');
-      return;
-    }
     try {
-      const res = await verifySession(sessionToken);
-      setAuthMessage(`Session valid for ${res.user.full_name} (expires ${new Date(res.exp * 1000).toLocaleTimeString()})`);
+      const res = await verifySession();
+      setAuthMessage(`Active session verified for ${res.user.full_name} (${res.user.role.toUpperCase()})`);
     } catch (err: any) {
       setAuthError(err.message || 'Session expired');
       onSessionExpired();
@@ -94,20 +96,8 @@ export const Settings: React.FC<SettingsProps> = ({
     setIsProcessing(true);
     setUploadError(null);
     setUploadResult(null);
-
-    const formData = new FormData();
-    formData.append('file', file);
-
     try {
-      const res = await fetch(`/api/v1/onboarding/import/${endpoint}`, {
-        method: 'POST',
-        body: formData,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: 'Upload failed' }));
-        throw new Error(err.detail || 'Upload failed');
-      }
-      const data = await res.json();
+      const data = await uploadOnboardingCsv(endpoint, file);
       setUploadResult(data);
       loadOnboardingStatus();
     } catch (err: any) {
@@ -121,7 +111,7 @@ export const Settings: React.FC<SettingsProps> = ({
     setIsProcessing(true);
     setUploadError(null);
     try {
-      await fetch('/api/v1/onboarding/load-sample-catalog', { method: 'POST' });
+      await loadSampleCatalog();
       loadOnboardingStatus();
       setUploadResult({
         entity: 'Sample Catalog',
@@ -138,13 +128,13 @@ export const Settings: React.FC<SettingsProps> = ({
   };
 
   const handleResetToClean = async () => {
-    if (!window.confirm('Kya aap sure hain? Yeh sabhi transactions, orders aur inventory ko saaf kar dega.')) {
+    if (!window.confirm('Kya aap sure hain? Yeh demo inventory/orders saaf karega (audit logs safe rahenge).')) {
       return;
     }
     setIsProcessing(true);
     setUploadError(null);
     try {
-      await fetch('/api/v1/onboarding/reset-to-empty', { method: 'POST' });
+      await resetDemoDatabase();
       loadOnboardingStatus();
       setUploadResult(null);
     } catch (err: any) {
@@ -156,7 +146,6 @@ export const Settings: React.FC<SettingsProps> = ({
 
   return (
     <div className="space-y-6 pb-16 sm:pb-0">
-      {/* Header */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
         <h1 className="text-xl font-black text-slate-900">System Configuration & Master Settings</h1>
         <p className="text-xs text-slate-500 mt-1">
@@ -165,7 +154,6 @@ export const Settings: React.FC<SettingsProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Godowns & Fulfillment Centers */}
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
           <div className="flex items-center space-x-2 border-b border-slate-100 pb-3">
             <Building2 className="w-5 h-5 text-blue-600" />
@@ -191,7 +179,7 @@ export const Settings: React.FC<SettingsProps> = ({
           </div>
         </div>
 
-        {/* Demo User Roles & PIN Authentication */}
+        {/* Role Authentication & Session (No plaintext PIN exposure) */}
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div className="flex items-center space-x-2">
@@ -221,8 +209,6 @@ export const Settings: React.FC<SettingsProps> = ({
           <div className="space-y-3">
             {users.map(u => {
               const isCurrent = u.id === currentUser.id;
-              const pinDisplay = u.role === 'owner' ? '9999' : (u.role === 'accountant' ? '5678' : '1234');
-
               return (
                 <div
                   key={u.id}
@@ -241,7 +227,7 @@ export const Settings: React.FC<SettingsProps> = ({
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono mt-0.5">
-                      Username: {u.username} • Demo PIN: <strong className="text-slate-900">{pinDisplay}</strong>
+                      Username: {u.username} • Argon2id Protected
                     </div>
                   </div>
 
@@ -251,7 +237,8 @@ export const Settings: React.FC<SettingsProps> = ({
                       value={pinInputs[u.username] || ''}
                       onChange={(e) => setPinInputs(prev => ({ ...prev, [u.username]: e.target.value }))}
                       placeholder="PIN"
-                      className="w-16 bg-white border border-slate-200 rounded-lg px-2 py-1.5 font-mono text-xs text-center"
+                      aria-label={`PIN for ${u.username}`}
+                      className="w-20 bg-white border border-slate-200 rounded-lg px-2 py-1.5 font-mono text-xs text-center"
                     />
                     <button
                       onClick={() => handlePinLogin(u)}
@@ -325,13 +312,13 @@ export const Settings: React.FC<SettingsProps> = ({
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
           <div className="flex items-center space-x-2 border-b border-slate-100 pb-3">
             <Server className="w-5 h-5 text-blue-600" />
-            <h2 className="text-sm font-bold text-slate-900">Architecture & ERP Connectivity</h2>
+            <h2 className="text-sm font-bold text-slate-900">Architecture & Security Posture</h2>
           </div>
 
           <div className="space-y-2 text-xs">
             <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-600">Theme Specification:</span>
-              <span className="font-bold text-slate-900">Pure White B2B SaaS (#FFFFFF / #F8FAFC / #2563EB)</span>
+              <span className="text-slate-600">Credential Hashing:</span>
+              <span className="font-bold text-emerald-700">Argon2id + Signed Session Tokens</span>
             </div>
             <div className="flex justify-between py-1.5 border-b border-slate-100">
               <span className="text-slate-600">Stock Formula:</span>
@@ -349,7 +336,7 @@ export const Settings: React.FC<SettingsProps> = ({
         </div>
       </div>
 
-      {/* CSV Setup & Catalog Onboarding (Consolidated into Settings) */}
+      {/* CSV Setup & Catalog Onboarding (Owner-Only Write Actions) */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-100 pb-3">
           <div>
@@ -364,27 +351,31 @@ export const Settings: React.FC<SettingsProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Download CSV templates or import products, dealers, and godown stock balances.
+              {isOwner
+                ? 'Download CSV templates or import products, dealers, and godown stock balances.'
+                : 'Owner role required to import CSV masters or reset demo data.'}
             </p>
           </div>
-          <div className="flex items-center space-x-2">
-            <button
-              onClick={handleLoadSampleData}
-              disabled={isProcessing}
-              className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold flex items-center space-x-1"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Load Demo Data</span>
-            </button>
-            <button
-              onClick={handleResetToClean}
-              disabled={isProcessing}
-              className="px-3 py-1.5 border border-red-200 hover:bg-red-50 text-red-600 rounded-lg text-xs font-bold flex items-center space-x-1"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Reset DB</span>
-            </button>
-          </div>
+          {isOwner && (
+            <div className="flex items-center space-x-2">
+              <button
+                onClick={handleLoadSampleData}
+                disabled={isProcessing}
+                className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold flex items-center space-x-1"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Load Demo Data</span>
+              </button>
+              <button
+                onClick={handleResetToClean}
+                disabled={isProcessing}
+                className="px-3 py-1.5 border border-red-200 hover:bg-red-50 text-red-600 rounded-lg text-xs font-bold flex items-center space-x-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Reset Demo DB</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {uploadResult && (
@@ -398,38 +389,39 @@ export const Settings: React.FC<SettingsProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          {[
-            { key: 'products', title: '1. Product Master', tpl: '/api/v1/onboarding/templates/products.csv', file: 'products_template.csv' },
-            { key: 'customers', title: '2. Customer Dealers', tpl: '/api/v1/onboarding/templates/customers.csv', file: 'customers_template.csv' },
-            { key: 'inventory', title: '3. Godown Inventory', tpl: '/api/v1/onboarding/templates/inventory.csv', file: 'inventory_template.csv' },
-          ].map(card => (
-            <div key={card.key} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
-              <div className="font-black text-slate-900 text-sm">{card.title}</div>
-              <a
-                href={card.tpl}
-                download={card.file}
-                className="w-full py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg font-bold flex items-center justify-center space-x-1"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Template</span>
-              </a>
-              <label className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold flex items-center justify-center space-x-1.5 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload CSV</span>
-                <input
-                  type="file"
-                  accept=".csv"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileUpload(card.key, f);
-                  }}
-                />
-              </label>
-            </div>
-          ))}
-        </div>
+        {isOwner && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            {[
+              { key: 'products', title: '1. Product Master', file: 'products.csv' },
+              { key: 'customers', title: '2. Customer Dealers', file: 'customers.csv' },
+              { key: 'inventory', title: '3. Godown Inventory', file: 'inventory.csv' },
+            ].map(card => (
+              <div key={card.key} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                <div className="font-black text-slate-900 text-sm">{card.title}</div>
+                <button
+                  onClick={() => downloadCsvTemplate(card.file)}
+                  className="w-full py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg font-bold flex items-center justify-center space-x-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Template</span>
+                </button>
+                <label className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold flex items-center justify-center space-x-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload CSV</span>
+                  <input
+                    type="file"
+                    accept=".csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleFileUpload(card.key, f);
+                    }}
+                  />
+                </label>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

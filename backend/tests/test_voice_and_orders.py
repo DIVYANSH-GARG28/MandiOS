@@ -271,10 +271,13 @@ def test_stock_bypass_prevention_idempotency_and_cancellation(db):
 def test_approval_reject_and_auth_session_expiry(db):
     from fastapi.testclient import TestClient
     from app.main import app
-    from app.api.endpoints.auth import create_session_token
+    from app.core.security import create_session_token
     from app.models.models import User
+    from tests.conftest import login_headers
 
     client = TestClient(app)
+    op_headers = login_headers(client, "operator", "1234")
+    owner_headers = login_headers(client, "owner", "9999")
 
     # 1. Create an order that breaches Sharma Electricals credit limit (CUST-002)
     cust = db.query(Customer).filter(Customer.code == "CUST-002").first()
@@ -283,7 +286,7 @@ def test_approval_reject_and_auth_session_expiry(db):
     inv = db.query(Inventory).filter(Inventory.product_id == panel.id, Inventory.warehouse_id == wh.id).first()
     reserved_before = inv.reserved
 
-    res_order = client.post("/api/v1/orders?user_id=1", json={
+    res_order = client.post("/api/v1/orders", headers=op_headers, json={
         "customer_id": cust.id,
         "warehouse_id": wh.id,
         "items": [{
@@ -300,19 +303,19 @@ def test_approval_reject_and_auth_session_expiry(db):
     assert order_data["status"] == "PENDING_APPROVAL"
 
     # Find pending approval
-    approvals = client.get("/api/v1/approvals?status=PENDING").json()
+    approvals = client.get("/api/v1/approvals?status=PENDING", headers=owner_headers).json()
     target_appr = next(a for a in approvals if a["order_id"] == order_data["id"])
 
     # Wrong PIN rejected with 401
-    bad_pin = client.post("/api/v1/approvals/action", json={
+    bad_pin = client.post("/api/v1/approvals/action", headers=owner_headers, json={
         "approval_id": target_appr["id"],
         "action": "REJECT",
         "owner_pin": "0000"
     })
     assert bad_pin.status_code == 401
 
-    # Valid Owner PIN rejects and releases reserved inventory (tests fixed Inventory import!)
-    good_reject = client.post("/api/v1/approvals/action", json={
+    # Valid Owner PIN rejects and releases reserved inventory
+    good_reject = client.post("/api/v1/approvals/action", headers=owner_headers, json={
         "approval_id": target_appr["id"],
         "action": "REJECT",
         "owner_pin": "9999",
@@ -330,6 +333,6 @@ def test_approval_reject_and_auth_session_expiry(db):
     assert client.get("/api/v1/auth/verify", headers={"Authorization": f"Bearer {token}"}).status_code == 200
 
     owner_user = db.query(User).filter(User.username == "owner").first()
-    expired_token = create_session_token(owner_user, expires_in_seconds=-10)
+    expired_token, _ = create_session_token(owner_user, expires_in_seconds=-10)
     expired_res = client.get("/api/v1/auth/verify", headers={"Authorization": f"Bearer {expired_token}"})
     assert expired_res.status_code == 401

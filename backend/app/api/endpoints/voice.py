@@ -3,7 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import Customer, Product, Warehouse
+from app.core.security import require_roles
+from app.models.models import Customer, Product, User, Warehouse
 from app.schemas.schemas import VoiceProcessRequest, VoiceProcessResponse, OrderDraft
 from app.services.voice_service import VoiceService
 
@@ -14,17 +15,25 @@ class ClarificationApplyRequest(BaseModel):
     field: str
     value: Any
     draft: OrderDraft
-    user_id: int = 1
 
 
 @router.post("/process", response_model=VoiceProcessResponse)
-def process_voice_input(req: VoiceProcessRequest, db: Session = Depends(get_db)):
+def process_voice_input(
+    req: VoiceProcessRequest,
+    current_user: User = Depends(require_roles("operator", "owner")),
+    db: Session = Depends(get_db),
+):
+    req.user_id = current_user.id
     service = VoiceService(db)
     return service.process_voice_turn(req)
 
 
 @router.post("/apply-clarification", response_model=VoiceProcessResponse)
-def apply_clarification(req: ClarificationApplyRequest, db: Session = Depends(get_db)):
+def apply_clarification(
+    req: ClarificationApplyRequest,
+    _current_user: User = Depends(require_roles("operator", "owner")),
+    db: Session = Depends(get_db),
+):
     service = VoiceService(db)
     draft = req.draft
 

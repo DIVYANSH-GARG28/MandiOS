@@ -10,8 +10,19 @@ import { Dashboard } from './pages/Dashboard';
 import { Settings } from './pages/Settings';
 import { WalkthroughModal } from './components/WalkthroughModal';
 import { MobileMenuModal } from './components/MobileMenuModal';
+import { LoginModal } from './components/LoginModal';
 import { User, Warehouse } from './types';
-import { fetchWarehouses, fetchDemoUsers, fetchApprovals, fetchTallyQueue } from './services/api';
+import {
+  fetchWarehouses,
+  fetchDemoUsers,
+  fetchUserDirectory,
+  fetchApprovals,
+  fetchTallyQueue,
+  getAuthToken,
+  verifySession,
+  logoutUser,
+  setUnauthorizedHandler,
+} from './services/api';
 import { Language } from './services/i18n';
 import { ScreenId } from './config/navigation';
 
@@ -20,52 +31,106 @@ export const App: React.FC = () => {
   const [currentLang, setCurrentLang] = useState<Language>('hinglish');
   const [isWalkthroughOpen, setIsWalkthroughOpen] = useState<boolean>(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [selectedWarehouse, setSelectedWarehouse] = useState<Warehouse | null>(null);
   const [users, setUsers] = useState<User[]>([]);
-  const [currentUser, setCurrentUser] = useState<User>({
-    id: 1,
-    username: 'operator',
-    full_name: 'Rajesh Kumar',
-    role: 'operator',
-    is_active: true
-  });
-  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [sessionExpiredBanner, setSessionExpiredBanner] = useState<boolean>(false);
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
 
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState<number>(0);
   const [pendingTallyCount, setPendingTallyCount] = useState<number>(0);
   const [orderQueryFromStock, setOrderQueryFromStock] = useState<string | undefined>(undefined);
 
-  const refreshBadges = useCallback(() => {
-    fetchApprovals('PENDING')
-      .then(res => setPendingApprovalsCount(res.length))
-      .catch(() => {});
+  const refreshBadges = useCallback((role?: User['role']) => {
+    const activeRole = role || currentUser?.role;
+    if (activeRole === 'owner' || activeRole === 'accountant') {
+      fetchApprovals('PENDING')
+        .then(res => setPendingApprovalsCount(res.length))
+        .catch(() => {});
 
-    fetchTallyQueue()
-      .then(res => setPendingTallyCount(res.filter(t => t.status === 'PENDING' || t.status === 'FAILED').length))
-      .catch(() => {});
-  }, []);
+      fetchTallyQueue()
+        .then(res => setPendingTallyCount(res.filter(t => t.status === 'PENDING' || t.status === 'FAILED').length))
+        .catch(() => {});
+    } else {
+      setPendingApprovalsCount(0);
+      setPendingTallyCount(0);
+    }
+  }, [currentUser?.role]);
 
-  useEffect(() => {
+  const loadAuthenticatedContext = useCallback((user: User) => {
     fetchWarehouses()
       .then(whs => {
         setWarehouses(whs);
-        if (whs.length > 0) setSelectedWarehouse(whs[0]);
+        setSelectedWarehouse(prev => prev || whs[0] || null);
       })
       .catch(console.error);
 
     fetchDemoUsers()
-      .then(uList => {
-        setUsers(uList);
-        const op = uList.find(u => u.role === 'operator');
-        if (op) setCurrentUser(op);
-      })
+      .then(uList => setUsers(uList))
       .catch(console.error);
 
-    refreshBadges();
+    refreshBadges(user.role);
   }, [refreshBadges]);
+
+  const loadContextRef = React.useRef(loadAuthenticatedContext);
+  useEffect(() => {
+    loadContextRef.current = loadAuthenticatedContext;
+  }, [loadAuthenticatedContext]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setSessionExpiredBanner(true);
+      setIsLoginModalOpen(true);
+    });
+
+    fetchUserDirectory()
+      .then(uList => setUsers(uList))
+      .catch(() => {});
+
+    const existingToken = getAuthToken();
+    if (existingToken) {
+      verifySession()
+        .then(res => {
+          setCurrentUser(res.user);
+          loadContextRef.current(res.user);
+          setAuthChecked(true);
+        })
+        .catch(() => {
+          setCurrentUser(null);
+          setIsLoginModalOpen(true);
+          setAuthChecked(true);
+        });
+    } else {
+      setIsLoginModalOpen(true);
+      setAuthChecked(true);
+    }
+
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  const handleAuthenticated = (user: User) => {
+    setCurrentUser(user);
+    setSessionExpiredBanner(false);
+    setIsLoginModalOpen(false);
+    // Reset to dashboard if switching to role without access to current tab
+    if (currentTab === 'approvals' && user.role !== 'owner') {
+      setCurrentTab('dashboard');
+    }
+    if (currentTab === 'tally' && user.role === 'operator') {
+      setCurrentTab('dashboard');
+    }
+    loadAuthenticatedContext(user);
+  };
+
+  const handleLogout = async () => {
+    await logoutUser();
+    setCurrentUser(null);
+    setIsLoginModalOpen(true);
+  };
 
   const handleTabChange = (tab: ScreenId | 'menu') => {
     if (tab === 'menu') {
@@ -80,131 +145,145 @@ export const App: React.FC = () => {
     setCurrentTab('voice');
   };
 
-  const handleUserChange = (user: User, token?: string) => {
-    setCurrentUser(user);
-    if (token) setSessionToken(token);
-    setSessionExpiredBanner(false);
-  };
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-blue-600" />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col font-sans">
-      <Navigation
-        currentTab={currentTab}
-        onTabChange={handleTabChange}
-        currentUser={currentUser}
-        onUserChange={(u) => handleUserChange(u)}
-        allUsers={users}
-        warehouses={warehouses}
-        selectedWarehouse={selectedWarehouse}
-        onWarehouseChange={(wh) => setSelectedWarehouse(wh)}
-        pendingApprovalsCount={pendingApprovalsCount}
-        pendingTallyCount={pendingTallyCount}
-        currentLang={currentLang}
-        onLangChange={setCurrentLang}
-        onOpenHelp={() => setIsWalkthroughOpen(true)}
-      />
+      {currentUser ? (
+        <>
+          <Navigation
+            currentTab={currentTab}
+            onTabChange={handleTabChange}
+            currentUser={currentUser}
+            onRequestRoleSwitch={() => setIsLoginModalOpen(true)}
+            onLogout={handleLogout}
+            warehouses={warehouses}
+            selectedWarehouse={selectedWarehouse}
+            onWarehouseChange={(wh) => setSelectedWarehouse(wh)}
+            pendingApprovalsCount={pendingApprovalsCount}
+            pendingTallyCount={pendingTallyCount}
+            currentLang={currentLang}
+            onLangChange={setCurrentLang}
+            onOpenHelp={() => setIsWalkthroughOpen(true)}
+          />
 
-      {sessionExpiredBanner && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 font-bold text-center">
-          Session expired — active voice draft preserved. Please re-authenticate in Settings.
+          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
+            {currentTab === 'dashboard' && (
+              <Dashboard
+                currentUser={currentUser}
+                selectedWarehouse={selectedWarehouse}
+                currentLang={currentLang}
+                onNavigateToVoice={() => setCurrentTab('voice')}
+                onNavigateToApprovals={() => setCurrentTab('approvals')}
+                onNavigateToTally={() => setCurrentTab('tally')}
+                onNavigateToInventory={() => setCurrentTab('inventory')}
+                onNavigateToOrders={() => setCurrentTab('orders')}
+                onOpenHelp={() => setIsWalkthroughOpen(true)}
+              />
+            )}
+
+            {currentTab === 'voice' && (
+              <VoiceWorkspace
+                currentUser={currentUser}
+                warehouses={warehouses}
+                selectedWarehouse={selectedWarehouse}
+                onOrderCreated={() => refreshBadges()}
+                onNavigateToOrders={() => setCurrentTab('orders')}
+                onNavigateToApprovals={() => setCurrentTab('approvals')}
+                initialProductQuery={orderQueryFromStock}
+                onConsumeInitialQuery={() => setOrderQueryFromStock(undefined)}
+              />
+            )}
+
+            {currentTab === 'orders' && (
+              <Orders
+                currentUser={currentUser}
+                onOrdersUpdated={() => refreshBadges()}
+              />
+            )}
+
+            {currentTab === 'inventory' && (
+              <Inventory
+                warehouses={warehouses}
+                selectedWarehouse={selectedWarehouse}
+                onStartOrderForProduct={handleStartOrderForProduct}
+              />
+            )}
+
+            {currentTab === 'customers' && <Customers />}
+
+            {currentTab === 'approvals' && (
+              <Approvals
+                currentUser={currentUser}
+                onRefreshCount={() => refreshBadges()}
+              />
+            )}
+
+            {currentTab === 'tally' && <TallySync />}
+
+            {currentTab === 'settings' && (
+              <Settings
+                warehouses={warehouses}
+                users={users}
+                currentUser={currentUser}
+                onUserChange={handleAuthenticated}
+                onSessionExpired={() => {
+                  setSessionExpiredBanner(true);
+                  setIsLoginModalOpen(true);
+                }}
+              />
+            )}
+          </main>
+
+          <WalkthroughModal
+            isOpen={isWalkthroughOpen}
+            onClose={() => setIsWalkthroughOpen(false)}
+            currentLang={currentLang}
+          />
+
+          <MobileMenuModal
+            isOpen={isMobileMenuOpen}
+            onClose={() => setIsMobileMenuOpen(false)}
+            onSelectTab={(tab) => setCurrentTab(tab)}
+            currentUser={currentUser}
+            currentLang={currentLang}
+            pendingApprovalsCount={pendingApprovalsCount}
+            pendingTallyCount={pendingTallyCount}
+          />
+
+          <footer className="bg-white border-t border-slate-200 py-3.5 mt-auto hidden sm:block">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
+              <div className="flex items-center space-x-2">
+                <span className="font-extrabold text-slate-800">MandiFlow OS v1.0.0</span>
+                <span>•</span>
+                <span>Delhi NCR Lighting & Electrical Wholesale Voice Platform</span>
+              </div>
+              <div>
+                <span>Theme: Light B2B SaaS • Authenticated Session</span>
+              </div>
+            </div>
+          </footer>
+        </>
+      ) : (
+        <div className="flex-1 flex items-center justify-center p-6 text-center text-slate-500 text-sm">
+          Sign in required to access MandiFlow OS.
         </div>
       )}
 
-      {/* Strictly 8 Screens: Dashboard, Voice Workspace, Orders, Inventory, Customers, Approvals, Tally Sync, Settings */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
-        {currentTab === 'dashboard' && (
-          <Dashboard
-            currentUser={currentUser}
-            selectedWarehouse={selectedWarehouse}
-            currentLang={currentLang}
-            onNavigateToVoice={() => setCurrentTab('voice')}
-            onNavigateToApprovals={() => setCurrentTab('approvals')}
-            onNavigateToTally={() => setCurrentTab('tally')}
-            onNavigateToInventory={() => setCurrentTab('inventory')}
-            onNavigateToOrders={() => setCurrentTab('orders')}
-            onOpenHelp={() => setIsWalkthroughOpen(true)}
-          />
-        )}
-
-        {currentTab === 'voice' && (
-          <VoiceWorkspace
-            currentUser={currentUser}
-            warehouses={warehouses}
-            selectedWarehouse={selectedWarehouse}
-            onOrderCreated={() => refreshBadges()}
-            onNavigateToOrders={() => setCurrentTab('orders')}
-            onNavigateToApprovals={() => setCurrentTab('approvals')}
-            initialProductQuery={orderQueryFromStock}
-            onConsumeInitialQuery={() => setOrderQueryFromStock(undefined)}
-          />
-        )}
-
-        {currentTab === 'orders' && (
-          <Orders
-            currentUser={currentUser}
-            onOrdersUpdated={refreshBadges}
-          />
-        )}
-
-        {currentTab === 'inventory' && (
-          <Inventory
-            warehouses={warehouses}
-            selectedWarehouse={selectedWarehouse}
-            onStartOrderForProduct={handleStartOrderForProduct}
-          />
-        )}
-
-        {currentTab === 'customers' && <Customers />}
-
-        {currentTab === 'approvals' && (
-          <Approvals
-            currentUser={currentUser}
-            onRefreshCount={refreshBadges}
-          />
-        )}
-
-        {currentTab === 'tally' && <TallySync />}
-
-        {currentTab === 'settings' && (
-          <Settings
-            warehouses={warehouses}
-            users={users}
-            currentUser={currentUser}
-            onUserChange={handleUserChange}
-            sessionToken={sessionToken}
-            onSessionExpired={() => setSessionExpiredBanner(true)}
-          />
-        )}
-      </main>
-
-      <WalkthroughModal
-        isOpen={isWalkthroughOpen}
-        onClose={() => setIsWalkthroughOpen(false)}
-        currentLang={currentLang}
+      <LoginModal
+        users={users}
+        isOpen={isLoginModalOpen || !currentUser}
+        canClose={!!currentUser}
+        onClose={() => setIsLoginModalOpen(false)}
+        onAuthenticated={handleAuthenticated}
+        sessionExpired={sessionExpiredBanner}
       />
-
-      <MobileMenuModal
-        isOpen={isMobileMenuOpen}
-        onClose={() => setIsMobileMenuOpen(false)}
-        onSelectTab={(tab) => setCurrentTab(tab)}
-        currentUser={currentUser}
-        currentLang={currentLang}
-        pendingApprovalsCount={pendingApprovalsCount}
-        pendingTallyCount={pendingTallyCount}
-      />
-
-      <footer className="bg-white border-t border-slate-200 py-3.5 mt-auto hidden sm:block">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
-          <div className="flex items-center space-x-2">
-            <span className="font-extrabold text-slate-800">MandiFlow OS v1.0.0</span>
-            <span>•</span>
-            <span>Delhi NCR Lighting & Electrical Wholesale Voice Platform</span>
-          </div>
-          <div>
-            <span>Theme: Light B2B SaaS • Simulated Tally XML Broker</span>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 };

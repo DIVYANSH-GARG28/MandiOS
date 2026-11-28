@@ -1,16 +1,22 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.security import require_roles, verify_pin
 from app.models.models import ApprovalRequest, Order, User, Customer, AuditLog, Inventory
 from app.schemas.schemas import ApprovalRequestRead, ApprovalActionRequest
 from app.services.tally_service import generate_tally_sales_order_xml, enqueue_tally_sync
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
+
 @router.get("", response_model=List[ApprovalRequestRead])
-def get_approvals(status: Optional[str] = None, db: Session = Depends(get_db)):
+def get_approvals(
+    status: Optional[str] = None,
+    _user: User = Depends(require_roles("owner", "accountant")),
+    db: Session = Depends(get_db),
+):
     query = db.query(ApprovalRequest).order_by(ApprovalRequest.id.desc())
     if status:
         query = query.filter(ApprovalRequest.status == status)
@@ -39,9 +45,17 @@ def get_approvals(status: Optional[str] = None, db: Session = Depends(get_db)):
     return results
 
 @router.post("/action")
-def process_approval_action(req: ApprovalActionRequest, db: Session = Depends(get_db)):
+def process_approval_action(
+    req: ApprovalActionRequest,
+    owner: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
     if req.action not in ("APPROVE", "REJECT"):
         raise HTTPException(status_code=400, detail="Invalid action. Must be APPROVE or REJECT.")
+
+    # Verify acting authenticated Owner's PIN against hashed credential
+    if not verify_pin(req.owner_pin, owner.pin_hash):
+        raise HTTPException(status_code=401, detail="Invalid Owner Authorization PIN")
 
     approval = db.query(ApprovalRequest).filter(ApprovalRequest.id == req.approval_id).first()
     if not approval:
@@ -49,11 +63,6 @@ def process_approval_action(req: ApprovalActionRequest, db: Session = Depends(ge
 
     if approval.status != "PENDING":
         raise HTTPException(status_code=400, detail=f"Request already processed ({approval.status})")
-
-    # Authenticate Owner PIN
-    owner = db.query(User).filter(User.role == "owner", User.pin == req.owner_pin, User.is_active == True).first()
-    if not owner:
-        raise HTTPException(status_code=401, detail="Invalid Owner Authorization PIN")
 
     order = db.query(Order).filter(Order.id == approval.order_id).first()
     if not order:
@@ -67,7 +76,7 @@ def process_approval_action(req: ApprovalActionRequest, db: Session = Depends(ge
         raise HTTPException(status_code=409, detail="Order version mismatch. Order was modified since request.")
 
     approval.reviewed_by_id = owner.id
-    approval.reviewed_at = datetime.utcnow()
+    approval.reviewed_at = datetime.now(timezone.utc)
     approval.owner_notes = req.notes
 
     if req.action == "APPROVE":

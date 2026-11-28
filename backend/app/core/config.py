@@ -1,5 +1,8 @@
+from typing import List
 from pydantic import ConfigDict
 from pydantic_settings import BaseSettings
+
+_DEV_DEFAULT_SECRET = "mandiflow_dev_only_ephemeral_secret_change_in_prod"
 
 
 class Settings(BaseSettings):
@@ -9,9 +12,10 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"  # development, test, production
     ALLOW_DEMO_SEED: bool = True
     DATABASE_URL: str = "sqlite:///./mandiflow.db"
-    SECRET_KEY: str = "mandiflow_wholesale_secret_key_delhi_ncr_2026"
+    SECRET_KEY: str = _DEV_DEFAULT_SECRET
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 1 day
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 8  # 8 hours
+    CORS_ORIGINS: List[str] = ["http://127.0.0.1:5173", "http://localhost:5173"]
 
     # Tally Integration Defaults
     TALLY_ENDPOINT: str = "http://localhost:9000"
@@ -22,6 +26,12 @@ class Settings(BaseSettings):
     FALLBACK_SPEECH_LANG: str = "en-IN"
 
     model_config = ConfigDict(case_sensitive=True)
+
+
+def validate_runtime_security(cfg: Settings) -> None:
+    """Refuse default dev secrets in production environments."""
+    if cfg.APP_ENV == "production" and (not cfg.SECRET_KEY or cfg.SECRET_KEY == _DEV_DEFAULT_SECRET or len(cfg.SECRET_KEY) < 32):
+        raise RuntimeError("Production APP_ENV requires a strong SECRET_KEY environment variable (>= 32 chars).")
 
 
 def validate_safe_test_database_url(database_url: str) -> None:

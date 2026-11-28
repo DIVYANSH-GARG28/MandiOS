@@ -2,21 +2,22 @@ from typing import List
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.security import get_current_user
 from app.models.models import Warehouse, User
 from app.schemas.schemas import WarehouseRead, UserRead
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 @router.get("/warehouses", response_model=List[WarehouseRead])
-def get_warehouses(db: Session = Depends(get_db)):
+def get_warehouses(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return db.query(Warehouse).filter(Warehouse.is_active == True).all()
 
 @router.get("/users", response_model=List[UserRead])
-def get_demo_users(db: Session = Depends(get_db)):
+def get_demo_users(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return db.query(User).filter(User.is_active == True).all()
 
 @router.get("/system-info")
-def get_system_info():
+def get_system_info(_user: User = Depends(get_current_user)):
     return {
         "platform": "MandiFlow OS — Voice-First Wholesale Sales Execution",
         "market": "Delhi NCR Electrical & Decorative Lighting Wholesale",

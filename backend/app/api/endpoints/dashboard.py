@@ -4,12 +4,13 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.core.database import get_db
-from app.models.models import Order, Customer, Inventory, Product, Warehouse, ApprovalRequest, TallyQueue, AuditLog
+from app.core.security import get_current_user
+from app.models.models import Order, Customer, Inventory, Product, Warehouse, ApprovalRequest, TallyQueue, AuditLog, User
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 @router.get("/stats")
-def get_dashboard_stats(db: Session = Depends(get_db)):
+def get_dashboard_stats(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     # Today's date calculations
     today = date.today()
 

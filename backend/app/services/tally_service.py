@@ -1,5 +1,5 @@
 import random
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Dict, Any, Optional
 from xml.sax.saxutils import escape
@@ -11,7 +11,7 @@ def generate_tally_sales_order_xml(order: Order, customer: Customer, items: List
     Constructs compliant Tally XML import envelope for Sales Order voucher.
     Simulation is clearly marked in tags and headers.
     """
-    vch_date = order.created_at.strftime("%Y%m%d") if order.created_at else datetime.utcnow().strftime("%Y%m%d")
+    vch_date = order.created_at.strftime("%Y%m%d") if order.created_at else datetime.now(timezone.utc).strftime("%Y%m%d")
     cust_name = escape(customer.name)
     order_num = escape(order.order_number)
 
@@ -130,7 +130,7 @@ def process_tally_queue_item(db: Session, entry_id: int, simulate_failure: bool 
     else:
         entry.status = "SYNCED"
         entry.last_error = None
-        entry.sync_timestamp = datetime.utcnow()
+        entry.sync_timestamp = datetime.now(timezone.utc)
 
         # Update order status if confirmed
         order = db.query(Order).filter(Order.id == entry.order_id).first()

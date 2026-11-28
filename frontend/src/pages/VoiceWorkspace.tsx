@@ -192,8 +192,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
       const response = await processVoiceInput(
         cleaned,
         draftRef.current,
-        selectedWarehouseRef.current?.id,
-        currentUserRef.current.id
+        selectedWarehouseRef.current?.id
       );
       applyServerResponse(response);
     } catch (err: any) {
@@ -277,8 +276,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
       const response = await applyClarification(
         option.field,
         option.value,
-        draft,
-        currentUser.id
+        draft
       );
       applyServerResponse(response, `Selected: ${option.label}`);
     } catch (err: any) {
@@ -316,7 +314,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
         idempotency_key: idempotencyKey
       };
 
-      const created = await createOrder(orderPayload, currentUser.id);
+      const created = await createOrder(orderPayload);
       setIsCommitting(false);
       setCompletedOrder(created);
       onOrderCreated(created);

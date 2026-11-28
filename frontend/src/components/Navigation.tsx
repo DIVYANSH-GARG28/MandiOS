@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   Mic, ShoppingCart, Boxes, Building2, UserCircle,
-  LayoutDashboard, Menu, HelpCircle
+  LayoutDashboard, Menu, HelpCircle, LogOut
 } from 'lucide-react';
 import { User, Warehouse } from '../types';
 import { Language } from '../services/i18n';
@@ -11,8 +11,8 @@ interface NavigationProps {
   currentTab: ScreenId;
   onTabChange: (tab: ScreenId | 'menu') => void;
   currentUser: User;
-  onUserChange: (user: User) => void;
-  allUsers: User[];
+  onRequestRoleSwitch: () => void;
+  onLogout: () => void;
   warehouses: Warehouse[];
   selectedWarehouse: Warehouse | null;
   onWarehouseChange: (wh: Warehouse) => void;
@@ -27,8 +27,8 @@ export const Navigation: React.FC<NavigationProps> = ({
   currentTab,
   onTabChange,
   currentUser,
-  onUserChange,
-  allUsers,
+  onRequestRoleSwitch,
+  onLogout,
   warehouses,
   selectedWarehouse,
   onWarehouseChange,
@@ -100,24 +100,24 @@ export const Navigation: React.FC<NavigationProps> = ({
                 </select>
               </div>
 
-              {/* User Switcher */}
-              <div className="flex items-center space-x-1.5 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5 text-xs">
+              {/* Authenticated User Badge & Switch Role */}
+              <button
+                onClick={onRequestRoleSwitch}
+                className="flex items-center space-x-1.5 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-blue-900 transition-colors"
+                title="Switch authenticated role"
+              >
                 <UserCircle className="w-3.5 h-3.5 text-blue-600" />
-                <select
-                  className="bg-transparent font-bold text-blue-900 border-none focus:outline-none cursor-pointer"
-                  value={currentUser.id}
-                  onChange={(e) => {
-                    const u = allUsers.find(user => user.id === Number(e.target.value));
-                    if (u) onUserChange(u);
-                  }}
-                >
-                  {allUsers.map(u => (
-                    <option key={u.id} value={u.id}>
-                      {u.full_name.split(' ')[0]} ({u.role.toUpperCase()})
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <span>{currentUser.full_name.split(' ')[0]} ({currentUser.role.toUpperCase()})</span>
+              </button>
+
+              <button
+                onClick={onLogout}
+                className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
 
               {/* Help button */}
               <button

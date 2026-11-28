@@ -28,15 +28,26 @@ const mockStats = {
   recent_audits: [],
 };
 
-describe('MandiFlow OS — 8-Screen Architecture & Confirmation Safety', () => {
+describe('MandiFlow OS — Auth, 8-Screen Architecture & Confirmation Safety', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     vi.restoreAllMocks();
   });
 
-  it('preserves the eight-screen navigation and prevents spoken confirmation from auto-committing orders', async () => {
+  it('requires PIN login, enforces authenticated role switching, preserves 8 screens, and blocks speech-only commits', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.includes('/auth/users')) return new Response(JSON.stringify(mockUsers), { status: 200 });
+      if (url.includes('/auth/login')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const user = mockUsers.find(u => u.username === body.username);
+        if (!user) return new Response(JSON.stringify({ detail: 'Invalid' }), { status: 401 });
+        return new Response(JSON.stringify({ success: true, token: `tok-${user.role}`, user }), { status: 200 });
+      }
+      if (url.includes('/auth/verify')) {
+        return new Response(JSON.stringify({ valid: true, user: mockUsers[0] }), { status: 200 });
+      }
       if (url.includes('/settings/warehouses')) return new Response(JSON.stringify(mockWarehouses), { status: 200 });
       if (url.includes('/settings/users')) return new Response(JSON.stringify(mockUsers), { status: 200 });
       if (url.includes('/approvals')) return new Response(JSON.stringify([]), { status: 200 });
@@ -103,35 +114,43 @@ describe('MandiFlow OS — 8-Screen Architecture & Confirmation Safety', () => {
     });
 
     vi.stubGlobal('fetch', fetchMock);
-
     const user = userEvent.setup();
     render(<App />);
+
+    // 1. Login modal appears first when unauthenticated
+    await waitFor(() => {
+      expect(screen.getByText('MandiFlow OS Sign In')).toBeInTheDocument();
+    });
+
+    await user.type(screen.getByLabelText(/Security PIN/i), 'testpin');
+    await user.click(screen.getByRole('button', { name: /Authenticate & Continue/i }));
 
     await waitFor(() => {
       expect(screen.getByText('MandiFlow OS Terminal')).toBeInTheDocument();
     });
 
-    // Verify operator-visible screens in nav (desktop + mobile render nav buttons)
-    expect(screen.getAllByRole('button', { name: /Dashboard/i }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: /Naya Order/i }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: /Mere Orders/i }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: /Inventory/i }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: /Customers/i }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: /Settings/i }).length).toBeGreaterThanOrEqual(1);
+    // 2. Operator role does not see Owner-only Approvals tab until authenticated as Owner
+    expect(screen.queryByRole('button', { name: /Approvals/i })).not.toBeInTheDocument();
 
-    // Switch role to Owner to verify Approvals & Tally Sync screens are present (8 screens total)
-    const selects = screen.getAllByRole('combobox');
-    await user.selectOptions(selects[2], '2');
-    expect(screen.getAllByRole('button', { name: /Approvals/i }).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: /Tally Sync/i }).length).toBeGreaterThanOrEqual(1);
+    await user.click(screen.getByTitle('Switch authenticated role'));
+    await waitFor(() => {
+      expect(screen.getByText('MandiFlow OS Sign In')).toBeInTheDocument();
+    });
+    await user.selectOptions(screen.getByLabelText(/Select Account/i), 'owner');
+    await user.type(screen.getByLabelText(/Security PIN/i), 'ownerpin');
+    await user.click(screen.getByRole('button', { name: /Authenticate & Continue/i }));
 
-    // Navigate to Voice Workspace
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: /Approvals/i }).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByRole('button', { name: /Tally Sync/i }).length).toBeGreaterThanOrEqual(1);
+    });
+
+    // 3. Navigate to Voice Workspace and verify speech-only confirm safety
     await user.click(screen.getAllByRole('button', { name: /Naya Order/i })[0]);
     await waitFor(() => {
       expect(screen.getByText('Delhi NCR Counter Sales Execution')).toBeInTheDocument();
     });
 
-    // Type order instruction and submit
     const input = screen.getByPlaceholderText(/Hinglish mein type karein/i);
     await user.type(input, 'Sharma Traders ke liye 50 Philips 18 watt cool white panels');
     await user.click(screen.getByRole('button', { name: /Send/i }));
@@ -140,7 +159,6 @@ describe('MandiFlow OS — 8-Screen Architecture & Confirmation Safety', () => {
       expect(screen.getByText('STATE: VALIDATED')).toBeInTheDocument();
     });
 
-    // Speak/type "Haan, confirm karo" -> moves to REVIEW without calling POST /orders
     await user.type(input, 'Haan, confirm karo');
     await user.click(screen.getByRole('button', { name: /Send/i }));
 

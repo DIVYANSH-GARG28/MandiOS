@@ -2,7 +2,8 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import TallyQueue, Order
+from app.core.security import require_roles
+from app.models.models import TallyQueue, Order, User
 from app.schemas.schemas import TallyQueueRead
 from app.services.tally_service import process_tally_queue_item
 from pydantic import BaseModel
@@ -14,7 +15,11 @@ class SyncTriggerRequest(BaseModel):
     simulate_failure: bool = False
 
 @router.get("/queue", response_model=List[TallyQueueRead])
-def get_tally_queue(status: Optional[str] = None, db: Session = Depends(get_db)):
+def get_tally_queue(
+    status: Optional[str] = None,
+    _user: User = Depends(require_roles("owner", "accountant")),
+    db: Session = Depends(get_db),
+):
     query = db.query(TallyQueue).order_by(TallyQueue.id.desc())
     if status:
         query = query.filter(TallyQueue.status == status)
@@ -37,7 +42,11 @@ def get_tally_queue(status: Optional[str] = None, db: Session = Depends(get_db))
     return results
 
 @router.post("/sync")
-def sync_tally_entry(req: SyncTriggerRequest, db: Session = Depends(get_db)):
+def sync_tally_entry(
+    req: SyncTriggerRequest,
+    _user: User = Depends(require_roles("owner", "accountant")),
+    db: Session = Depends(get_db),
+):
     try:
         updated = process_tally_queue_item(db, req.queue_id, simulate_failure=req.simulate_failure)
         return {
@@ -51,7 +60,10 @@ def sync_tally_entry(req: SyncTriggerRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.get("/reconciliation")
-def get_tally_reconciliation(db: Session = Depends(get_db)):
+def get_tally_reconciliation(
+    _user: User = Depends(require_roles("owner", "accountant")),
+    db: Session = Depends(get_db),
+):
     total = db.query(TallyQueue).count()
     synced = db.query(TallyQueue).filter(TallyQueue.status == "SYNCED").count()
     failed = db.query(TallyQueue).filter(TallyQueue.status == "FAILED").count()

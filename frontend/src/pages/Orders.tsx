@@ -40,7 +40,7 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
   const handleCancelOrder = async (orderId: number) => {
     setCancelError(null);
     try {
-      const updated = await cancelOrder(orderId, currentUser.id, `Cancelled by ${currentUser.full_name}`);
+      const updated = await cancelOrder(orderId, `Cancelled by ${currentUser.full_name}`);
       setSelectedOrder(updated);
       loadOrders();
       onOrdersUpdated?.();

@@ -4,6 +4,53 @@ import {
 } from '../types';
 
 const API_BASE = '/api/v1';
+const TOKEN_KEY = 'mandiflow_session_token';
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(cb: (() => void) | null) {
+  unauthorizedHandler = cb;
+}
+
+export function getAuthToken(): string | null {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null) {
+  try {
+    if (token) {
+      sessionStorage.setItem(TOKEN_KEY, token);
+    } else {
+      sessionStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = getAuthToken();
+  const headers = new Headers(init.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (res.status === 401 && !path.startsWith('/auth/login')) {
+    setAuthToken(null);
+    unauthorizedHandler?.();
+  }
+  return res;
+}
+
+export async function fetchUserDirectory(): Promise<User[]> {
+  const res = await fetch(`${API_BASE}/auth/users`);
+  if (!res.ok) throw new Error('Failed to fetch user directory');
+  return res.json();
+}
 
 export async function loginUser(username: string, pin: string): Promise<{ success: boolean; token: string; user: User }> {
   const res = await fetch(`${API_BASE}/auth/login`, {
@@ -15,13 +62,21 @@ export async function loginUser(username: string, pin: string): Promise<{ succes
     const err = await res.json().catch(() => ({ detail: 'Authentication failed' }));
     throw new Error(err.detail || 'Authentication failed');
   }
-  return res.json();
+  const data = await res.json();
+  setAuthToken(data.token);
+  return data;
 }
 
-export async function verifySession(token: string): Promise<{ valid: boolean; user: User; exp: number }> {
-  const res = await fetch(`${API_BASE}/auth/verify`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
+export async function logoutUser(): Promise<void> {
+  try {
+    await apiFetch('/auth/logout', { method: 'POST' });
+  } finally {
+    setAuthToken(null);
+  }
+}
+
+export async function verifySession(): Promise<{ valid: boolean; user: User }> {
+  const res = await apiFetch('/auth/verify');
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Session expired' }));
     throw new Error(err.detail || 'Session expired');
@@ -30,7 +85,7 @@ export async function verifySession(token: string): Promise<{ valid: boolean; us
 }
 
 export async function fetchDashboardStats(): Promise<DashboardStats> {
-  const res = await fetch(`${API_BASE}/dashboard/stats`);
+  const res = await apiFetch('/dashboard/stats');
   if (!res.ok) throw new Error('Failed to load dashboard metrics');
   return res.json();
 }
@@ -38,40 +93,38 @@ export async function fetchDashboardStats(): Promise<DashboardStats> {
 export async function processVoiceInput(
   text: string,
   existingDraft?: OrderDraft,
-  selectedWarehouseId?: number,
-  userId: number = 1
+  selectedWarehouseId?: number
 ): Promise<VoiceProcessResponse> {
-  const res = await fetch(`${API_BASE}/voice/process`, {
+  const res = await apiFetch('/voice/process', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text,
       existing_draft: existingDraft,
       selected_warehouse_id: selectedWarehouseId,
-      user_id: userId
     })
   });
-  if (!res.ok) throw new Error('Voice processing failed');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Voice processing failed' }));
+    throw new Error(err.detail || 'Voice processing failed');
+  }
   return res.json();
 }
 
 export async function applyClarification(
   field: string,
-  value: any,
-  draft: OrderDraft,
-  userId: number = 1
+  value: unknown,
+  draft: OrderDraft
 ): Promise<VoiceProcessResponse> {
-  const res = await fetch(`${API_BASE}/voice/apply-clarification`, {
+  const res = await apiFetch('/voice/apply-clarification', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      field,
-      value,
-      draft,
-      user_id: userId
-    })
+    body: JSON.stringify({ field, value, draft })
   });
-  if (!res.ok) throw new Error('Failed to apply clarification');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to apply clarification' }));
+    throw new Error(err.detail || 'Failed to apply clarification');
+  }
   return res.json();
 }
 
@@ -81,19 +134,19 @@ export async function fetchOrders(status?: string, customerId?: number, warehous
   if (customerId) params.append('customer_id', customerId.toString());
   if (warehouseId) params.append('warehouse_id', warehouseId.toString());
 
-  const res = await fetch(`${API_BASE}/orders?${params.toString()}`);
+  const res = await apiFetch(`/orders?${params.toString()}`);
   if (!res.ok) throw new Error('Failed to fetch orders');
   return res.json();
 }
 
 export async function fetchOrderById(id: number): Promise<Order> {
-  const res = await fetch(`${API_BASE}/orders/${id}`);
+  const res = await apiFetch(`/orders/${id}`);
   if (!res.ok) throw new Error(`Failed to fetch order #${id}`);
   return res.json();
 }
 
-export async function cancelOrder(id: number, userId: number = 1, reason?: string): Promise<Order> {
-  const res = await fetch(`${API_BASE}/orders/${id}/cancel?user_id=${userId}`, {
+export async function cancelOrder(id: number, reason?: string): Promise<Order> {
+  const res = await apiFetch(`/orders/${id}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reason })
@@ -106,22 +159,19 @@ export async function cancelOrder(id: number, userId: number = 1, reason?: strin
 }
 
 export async function fetchAuditLogs(limit: number = 50): Promise<any[]> {
-  const res = await fetch(`${API_BASE}/orders/audit-logs?limit=${limit}`);
+  const res = await apiFetch(`/orders/audit-logs?limit=${limit}`);
   if (!res.ok) throw new Error('Failed to fetch audit logs');
   return res.json();
 }
 
-export async function createOrder(
-  orderPayload: {
-    customer_id: number;
-    warehouse_id: number;
-    items: any[];
-    voice_transcript?: string;
-    idempotency_key?: string;
-  },
-  userId: number = 1
-): Promise<Order> {
-  const res = await fetch(`${API_BASE}/orders?user_id=${userId}`, {
+export async function createOrder(orderPayload: {
+  customer_id: number;
+  warehouse_id: number;
+  items: any[];
+  voice_transcript?: string;
+  idempotency_key?: string;
+}): Promise<Order> {
+  const res = await apiFetch('/orders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(orderPayload)
@@ -139,7 +189,7 @@ export async function fetchInventory(warehouseId?: number, brand?: string, categ
   if (brand) params.append('brand', brand);
   if (category) params.append('category', category);
 
-  const res = await fetch(`${API_BASE}/inventory?${params.toString()}`);
+  const res = await apiFetch(`/inventory?${params.toString()}`);
   if (!res.ok) throw new Error('Failed to fetch inventory');
   return res.json();
 }
@@ -151,7 +201,7 @@ export async function adjustInventory(
   damagedDelta: number = 0,
   blockedDelta: number = 0
 ): Promise<{ success: boolean; available_stock: number }> {
-  const res = await fetch(`${API_BASE}/inventory/adjust`, {
+  const res = await apiFetch('/inventory/adjust', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -162,7 +212,10 @@ export async function adjustInventory(
       blocked_delta: blockedDelta
     })
   });
-  if (!res.ok) throw new Error('Failed to adjust inventory');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to adjust inventory' }));
+    throw new Error(err.detail || 'Failed to adjust inventory');
+  }
   return res.json();
 }
 
@@ -170,7 +223,7 @@ export async function fetchCustomers(search?: string): Promise<Customer[]> {
   const params = new URLSearchParams();
   if (search) params.append('search', search);
 
-  const res = await fetch(`${API_BASE}/customers?${params.toString()}`);
+  const res = await apiFetch(`/customers?${params.toString()}`);
   if (!res.ok) throw new Error('Failed to fetch customers');
   return res.json();
 }
@@ -179,7 +232,7 @@ export async function fetchApprovals(status?: string): Promise<ApprovalRequest[]
   const params = new URLSearchParams();
   if (status) params.append('status', status);
 
-  const res = await fetch(`${API_BASE}/approvals?${params.toString()}`);
+  const res = await apiFetch(`/approvals?${params.toString()}`);
   if (!res.ok) throw new Error('Failed to fetch approval requests');
   return res.json();
 }
@@ -190,7 +243,7 @@ export async function actionApproval(
   ownerPin: string,
   notes?: string
 ): Promise<{ success: boolean; status: string; order_status: string }> {
-  const res = await fetch(`${API_BASE}/approvals/action`, {
+  const res = await apiFetch('/approvals/action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -211,13 +264,13 @@ export async function fetchTallyQueue(status?: string): Promise<TallyQueueItem[]
   const params = new URLSearchParams();
   if (status) params.append('status', status);
 
-  const res = await fetch(`${API_BASE}/tally/queue?${params.toString()}`);
+  const res = await apiFetch(`/tally/queue?${params.toString()}`);
   if (!res.ok) throw new Error('Failed to fetch Tally sync queue');
   return res.json();
 }
 
 export async function syncTallyEntry(queueId: number, simulateFailure: boolean = false): Promise<any> {
-  const res = await fetch(`${API_BASE}/tally/sync`, {
+  const res = await apiFetch('/tally/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -233,19 +286,66 @@ export async function syncTallyEntry(queueId: number, simulateFailure: boolean =
 }
 
 export async function fetchTallyReconciliation(): Promise<any> {
-  const res = await fetch(`${API_BASE}/tally/reconciliation`);
+  const res = await apiFetch('/tally/reconciliation');
   if (!res.ok) throw new Error('Failed to fetch reconciliation metrics');
   return res.json();
 }
 
 export async function fetchWarehouses(): Promise<Warehouse[]> {
-  const res = await fetch(`${API_BASE}/settings/warehouses`);
+  const res = await apiFetch('/settings/warehouses');
   if (!res.ok) throw new Error('Failed to fetch warehouses');
   return res.json();
 }
 
 export async function fetchDemoUsers(): Promise<User[]> {
-  const res = await fetch(`${API_BASE}/settings/users`);
+  const res = await apiFetch('/settings/users');
   if (!res.ok) throw new Error('Failed to fetch users');
   return res.json();
+}
+
+export async function fetchOnboardingStatus(): Promise<any> {
+  const res = await apiFetch('/onboarding/status');
+  if (!res.ok) throw new Error('Failed to fetch onboarding status');
+  return res.json();
+}
+
+export async function uploadOnboardingCsv(endpoint: string, file: File): Promise<any> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await apiFetch(`/onboarding/import/${endpoint}`, { method: 'POST', body: formData });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Upload failed' }));
+    throw new Error(err.detail || 'Upload failed');
+  }
+  return res.json();
+}
+
+export async function loadSampleCatalog(): Promise<any> {
+  const res = await apiFetch('/onboarding/load-sample-catalog', { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to load sample data' }));
+    throw new Error(err.detail || 'Failed to load sample data');
+  }
+  return res.json();
+}
+
+export async function resetDemoDatabase(): Promise<any> {
+  const res = await apiFetch('/onboarding/reset-to-empty', { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Reset failed' }));
+    throw new Error(err.detail || 'Reset failed');
+  }
+  return res.json();
+}
+
+export async function downloadCsvTemplate(filename: string): Promise<void> {
+  const res = await apiFetch(`/onboarding/templates/${filename}`);
+  if (!res.ok) throw new Error('Template download failed');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }

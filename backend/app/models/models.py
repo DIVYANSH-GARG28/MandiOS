@@ -1,11 +1,15 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
-from typing import List, Optional
 from sqlalchemy import (
-    Column, Integer, String, Text, Boolean, Numeric, DateTime, ForeignKey, Index, UniqueConstraint
+    Column, Integer, String, Text, Boolean, Numeric, DateTime, ForeignKey, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from app.core.database import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -14,12 +18,22 @@ class User(Base):
     username = Column(String(50), unique=True, index=True, nullable=False)
     full_name = Column(String(100), nullable=False)
     role = Column(String(20), nullable=False)  # operator, owner, accountant
-    pin = Column(String(10), nullable=False)   # Demo pin for quick role authorization (e.g., '1234')
+    pin_hash = Column(String(255), nullable=False)
+    token_version = Column(Integer, default=1, nullable=False)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     orders = relationship("Order", back_populates="created_by_user", foreign_keys="Order.created_by_id")
     audit_logs = relationship("AuditLog", back_populates="user")
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    jti = Column(String(64), unique=True, index=True, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, default=utcnow)
 
 
 class Warehouse(Base):
@@ -54,7 +68,7 @@ class Customer(Base):
     tier = Column(String(10), default="A")  # A (wholesale preferred), B, C
     payment_terms = Column(String(30), default="15_days")  # immediate, 7_days, 15_days, 30_days
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     orders = relationship("Order", back_populates="customer")
     approval_requests = relationship("ApprovalRequest", back_populates="customer")
@@ -96,7 +110,7 @@ class Inventory(Base):
     damaged = Column(Integer, default=0, nullable=False)
     blocked = Column(Integer, default=0, nullable=False)
     version = Column(Integer, default=1, nullable=False)  # Optimistic concurrency control
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     warehouse = relationship("Warehouse", back_populates="inventories")
     product = relationship("Product", back_populates="inventories")
@@ -127,8 +141,8 @@ class Order(Base):
     approval_reason = Column(Text, nullable=True)
     idempotency_key = Column(String(64), unique=True, nullable=True)
     version = Column(Integer, default=1, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     customer = relationship("Customer", back_populates="orders")
     warehouse = relationship("Warehouse", back_populates="orders")
@@ -172,7 +186,7 @@ class ApprovalRequest(Base):
     reason = Column(Text, nullable=False)
     order_version = Column(Integer, nullable=False)  # Version binding to prevent race updates
     owner_notes = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     reviewed_at = Column(DateTime, nullable=True)
 
     order = relationship("Order", back_populates="approval_request")
@@ -191,7 +205,7 @@ class TallyQueue(Base):
     last_error = Column(Text, nullable=True)
     tally_xml = Column(Text, nullable=False)
     sync_timestamp = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     order = relationship("Order", back_populates="tally_entry")
 
@@ -205,6 +219,6 @@ class AuditLog(Base):
     action = Column(String(50), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     details = Column(Text, nullable=True)
-    timestamp = Column(DateTime, default=datetime.utcnow)
+    timestamp = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="audit_logs")

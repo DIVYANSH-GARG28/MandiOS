@@ -40,7 +40,7 @@ export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCoun
     setActionSuccess(null);
 
     if (!ownerPin) {
-      setActionError('Owner PIN enter karein (Demo: 9999)');
+      setActionError('Please enter your Owner Authorization PIN.');
       return;
     }
 
@@ -67,7 +67,7 @@ export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCoun
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Authorizes credit limit breaches with version-bound security lock. Demo Owner PIN: <strong>9999</strong>
+            Authorizes credit limit breaches with version-bound security lock and authenticated Owner PIN.
           </p>
         </div>
 
@@ -79,8 +79,8 @@ export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCoun
             type="password"
             value={ownerPin}
             onChange={(e) => setOwnerPin(e.target.value)}
-            className="w-16 bg-white border border-slate-200 rounded px-2 py-1 font-mono font-bold text-center text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
-            placeholder="9999"
+            className="w-24 bg-white border border-slate-200 rounded px-2 py-1 font-mono font-bold text-center text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+            placeholder="Enter PIN"
           />
         </div>
       </div>

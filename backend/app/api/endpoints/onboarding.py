@@ -5,7 +5,9 @@ from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.security import get_current_user, require_roles
 from app.models.models import Product, Customer, Warehouse, Inventory, User, Order, OrderItem, ApprovalRequest, TallyQueue, AuditLog
 from app.seed_data import seed_database
 
@@ -27,7 +29,7 @@ class CSVImportResult(BaseModel):
     errors: List[str]
 
 @router.get("/status")
-def get_onboarding_status(db: Session = Depends(get_db)):
+def get_onboarding_status(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     products_count = db.query(Product).count()
     customers_count = db.query(Customer).count()
     warehouses_count = db.query(Warehouse).count()
@@ -45,7 +47,7 @@ def get_onboarding_status(db: Session = Depends(get_db)):
 
 # 1. Downloadable CSV Templates
 @router.get("/templates/products.csv")
-def download_products_template():
+def download_products_template(_owner: User = Depends(require_roles("owner"))):
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["sku", "brand", "category", "model_name", "wattage", "color_cct", "pack_size", "base_price", "gst_rate", "reorder_level", "aliases"])
@@ -60,7 +62,7 @@ def download_products_template():
     )
 
 @router.get("/templates/customers.csv")
-def download_customers_template():
+def download_customers_template(_owner: User = Depends(require_roles("owner"))):
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["code", "name", "phone", "gstin", "city", "state", "credit_limit", "outstanding_balance", "tier", "payment_terms", "alias_names"])
@@ -75,7 +77,7 @@ def download_customers_template():
     )
 
 @router.get("/templates/inventory.csv")
-def download_inventory_template():
+def download_inventory_template(_owner: User = Depends(require_roles("owner"))):
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(["product_sku", "warehouse_code", "on_hand", "damaged", "blocked"])
@@ -100,7 +102,11 @@ async def _read_csv_upload(file: UploadFile) -> csv.DictReader:
 
 # 2. Upload and Process CSVs
 @router.post("/import/products", response_model=CSVImportResult)
-async def import_products_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def import_products_csv(
+    file: UploadFile = File(...),
+    _owner: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
     reader = await _read_csv_upload(file)
     errors = []
     imported = 0
@@ -154,7 +160,11 @@ async def import_products_csv(file: UploadFile = File(...), db: Session = Depend
     )
 
 @router.post("/import/customers", response_model=CSVImportResult)
-async def import_customers_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def import_customers_csv(
+    file: UploadFile = File(...),
+    _owner: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
     reader = await _read_csv_upload(file)
     errors = []
     imported = 0
@@ -207,7 +217,11 @@ async def import_customers_csv(file: UploadFile = File(...), db: Session = Depen
     )
 
 @router.post("/import/inventory", response_model=CSVImportResult)
-async def import_inventory_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def import_inventory_csv(
+    file: UploadFile = File(...),
+    _owner: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
     reader = await _read_csv_upload(file)
     errors = []
     imported = 0
@@ -266,9 +280,11 @@ async def import_inventory_csv(file: UploadFile = File(...), db: Session = Depen
         errors=errors[:10]
     )
 
-# 3. Demo / Testing Helper Utilities
+# 3. Demo / Testing Helper Utilities (Explicitly guarded)
 @router.post("/load-sample-catalog")
-def load_sample_catalog(db: Session = Depends(get_db)):
+def load_sample_catalog(_owner: User = Depends(require_roles("owner")), db: Session = Depends(get_db)):
+    if settings.APP_ENV == "production" or (settings.APP_ENV != "test" and not settings.ALLOW_DEMO_SEED):
+        raise HTTPException(status_code=403, detail="Demo seed is disabled in production.")
     seed_database()
     return {
         "success": True,
@@ -276,8 +292,10 @@ def load_sample_catalog(db: Session = Depends(get_db)):
     }
 
 @router.post("/reset-to-empty")
-def reset_database_to_empty(db: Session = Depends(get_db)):
-    # Safely clear transactional data while leaving demo users intact
+def reset_database_to_empty(owner: User = Depends(require_roles("owner")), db: Session = Depends(get_db)):
+    if settings.APP_ENV == "production" or (settings.APP_ENV != "test" and not settings.ALLOW_DEMO_SEED):
+        raise HTTPException(status_code=403, detail="Destructive demo reset is disabled in production.")
+    # Safely clear transactional/catalog data while preserving immutable AuditLog & users
     db.query(OrderItem).delete()
     db.query(TallyQueue).delete()
     db.query(ApprovalRequest).delete()
@@ -285,9 +303,14 @@ def reset_database_to_empty(db: Session = Depends(get_db)):
     db.query(Inventory).delete()
     db.query(Product).delete()
     db.query(Customer).delete()
-    db.query(AuditLog).delete()
+    db.add(AuditLog(
+        entity_type="SYSTEM",
+        action="DEMO_DATA_RESET",
+        user_id=owner.id,
+        details=f"Owner {owner.username} reset demo business tables while preserving audit history.",
+    ))
     db.commit()
     return {
         "success": True,
-        "message": "Database reset to clean state. Ready for new business setup and CSV onboarding."
+        "message": "Database reset to clean state (audit trail preserved). Ready for CSV onboarding."
     }

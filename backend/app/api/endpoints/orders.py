@@ -3,7 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import Order, AuditLog
+from app.core.security import get_current_user, require_roles
+from app.models.models import Order, AuditLog, User
 from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
 from app.services.order_service import OrderService
 
@@ -62,6 +63,7 @@ def get_orders(
     status: Optional[str] = None,
     customer_id: Optional[int] = None,
     warehouse_id: Optional[int] = None,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     query = db.query(Order).order_by(Order.id.desc())
@@ -76,7 +78,11 @@ def get_orders(
 
 
 @router.get("/audit-logs", response_model=List[AuditLogRead])
-def get_audit_logs(limit: int = Query(50, ge=1, le=200), db: Session = Depends(get_db)):
+def get_audit_logs(
+    limit: int = Query(50, ge=1, le=200),
+    _user: User = Depends(require_roles("owner", "accountant")),
+    db: Session = Depends(get_db),
+):
     logs = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(limit).all()
     return [
         AuditLogRead(
@@ -95,7 +101,7 @@ def get_audit_logs(limit: int = Query(50, ge=1, le=200), db: Session = Depends(g
 @router.post("", response_model=OrderRead)
 def create_order(
     payload: OrderCreate,
-    user_id: int = Query(1),
+    current_user: User = Depends(require_roles("operator", "owner")),
     db: Session = Depends(get_db)
 ):
     service = OrderService(db)
@@ -105,7 +111,7 @@ def create_order(
             customer_id=payload.customer_id,
             warehouse_id=payload.warehouse_id,
             items=items_data,
-            user_id=user_id,
+            user_id=current_user.id,
             voice_transcript=payload.voice_transcript,
             idempotency_key=payload.idempotency_key
         )
@@ -115,7 +121,7 @@ def create_order(
 
 
 @router.get("/{id}", response_model=OrderRead)
-def get_order_by_id(id: int, db: Session = Depends(get_db)):
+def get_order_by_id(id: int, _user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     o = db.query(Order).filter(Order.id == id).first()
     if not o:
         raise HTTPException(status_code=404, detail="Order not found")
@@ -126,14 +132,14 @@ def get_order_by_id(id: int, db: Session = Depends(get_db)):
 def cancel_order(
     id: int,
     payload: Optional[OrderCancelRequest] = None,
-    user_id: int = Query(1),
+    current_user: User = Depends(require_roles("operator", "owner")),
     db: Session = Depends(get_db)
 ):
     service = OrderService(db)
     try:
         order = service.cancel_sales_order(
             order_id=id,
-            user_id=user_id,
+            user_id=current_user.id,
             reason=payload.reason if payload else None,
         )
         return _serialize_order(order)

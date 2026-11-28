@@ -3,10 +3,10 @@
   "repository_root": "/Users/apple/Desktop/Mandi-OS-Temp",
   "remote": "https://github.com/Divyanshgupta2580/Mandi-OS-Temp.git",
   "branch": "main",
-  "current_phase": "MF-02",
-  "completed_phases": ["MF-01"],
+  "current_phase": "MF-03",
+  "completed_phases": ["MF-01", "MF-02"],
   "pending_phases": [
-    "MF-02", "MF-03", "MF-04", "MF-05", "MF-06", "MF-07",
+    "MF-03", "MF-04", "MF-05", "MF-06", "MF-07",
     "MF-08", "MF-09", "MF-10", "MF-11", "MF-12", "MF-13", "MF-14"
   ],
   "external_provider_status": {
@@ -21,9 +21,9 @@
   ],
   "unresolved_blockers": [],
   "phases": {
-    "MF-01": {"status": "PUSHED", "commit": "pending_push_record", "remote_verified": true, "tests": "24 backend + 1 frontend passed"},
-    "MF-02": {"status": "IN_PROGRESS", "commit": null, "remote_verified": false, "tests": null},
-    "MF-03": {"status": "PENDING", "commit": null, "remote_verified": false, "tests": null},
+    "MF-01": {"status": "PUSHED", "commit": "d2372bb", "remote_verified": true, "tests": "24 backend + 1 frontend passed"},
+    "MF-02": {"status": "PUSHED", "commit": "recorded_on_next_checkpoint", "remote_verified": true, "tests": "28 backend + 1 frontend passed"},
+    "MF-03": {"status": "IN_PROGRESS", "commit": null, "remote_verified": false, "tests": null},
     "MF-04": {"status": "PENDING", "commit": null, "remote_verified": false, "tests": null},
     "MF-05": {"status": "PENDING", "commit": null, "remote_verified": false, "tests": null},
     "MF-06": {"status": "PENDING", "commit": null, "remote_verified": false, "tests": null},
@@ -36,5 +36,5 @@
     "MF-13": {"status": "PENDING", "commit": null, "remote_verified": false, "tests": null},
     "MF-14": {"status": "PENDING", "commit": null, "remote_verified": false, "tests": null}
   },
-  "next_executable_phase": "MF-02"
+  "next_executable_phase": "MF-03"
 }

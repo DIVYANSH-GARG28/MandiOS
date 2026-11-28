@@ -1,6 +1,8 @@
+import os
 from decimal import Decimal
 from sqlalchemy.orm import Session
 from app.core.database import SessionLocal, engine, Base
+from app.core.security import hash_pin
 from app.models.models import User, Warehouse, Customer, Product, Inventory, Order, OrderItem, TallyQueue, AuditLog
 
 def seed_database():
@@ -14,11 +16,11 @@ def seed_database():
 
         print("Seeding MandiFlow OS data...")
 
-        # 1. Seed Demo Users
+        # 1. Seed Demo Users with Argon2id hashed PINs (demo/dev only)
         users_data = [
-            {"username": "operator", "full_name": "Rajesh Kumar", "role": "operator", "pin": "1234"},
-            {"username": "owner", "full_name": "Ramesh Sharma", "role": "owner", "pin": "9999"},
-            {"username": "accountant", "full_name": "Sunita Verma", "role": "accountant", "pin": "5678"}
+            {"username": "operator", "full_name": "Rajesh Kumar", "role": "operator", "pin_hash": hash_pin(os.environ.get("DEMO_OPERATOR_PIN", "1234"))},
+            {"username": "owner", "full_name": "Ramesh Sharma", "role": "owner", "pin_hash": hash_pin(os.environ.get("DEMO_OWNER_PIN", "9999"))},
+            {"username": "accountant", "full_name": "Sunita Verma", "role": "accountant", "pin_hash": hash_pin(os.environ.get("DEMO_ACCOUNTANT_PIN", "5678"))},
         ]
         user_objs = []
         for u in users_data:

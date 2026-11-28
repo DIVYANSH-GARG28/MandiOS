@@ -1,8 +1,9 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import Inventory, Product, Warehouse
+from app.core.security import get_current_user, require_roles
+from app.models.models import AuditLog, Inventory, Product, User, Warehouse
 from app.schemas.schemas import InventoryRead, ProductRead
 from pydantic import BaseModel
 
@@ -20,6 +21,7 @@ def get_inventory(
     warehouse_id: Optional[int] = None,
     brand: Optional[str] = None,
     category: Optional[str] = None,
+    _user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     query = db.query(Inventory).join(Product).join(Warehouse)
@@ -50,11 +52,15 @@ def get_inventory(
     ]
 
 @router.get("/products", response_model=List[ProductRead])
-def get_products(db: Session = Depends(get_db)):
+def get_products(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return db.query(Product).filter(Product.is_active == True).all()
 
 @router.post("/adjust")
-def adjust_inventory(req: InventoryAdjustRequest, db: Session = Depends(get_db)):
+def adjust_inventory(
+    req: InventoryAdjustRequest,
+    owner: User = Depends(require_roles("owner")),
+    db: Session = Depends(get_db),
+):
     inv = db.query(Inventory).filter(
         Inventory.product_id == req.product_id,
         Inventory.warehouse_id == req.warehouse_id
@@ -74,6 +80,14 @@ def adjust_inventory(req: InventoryAdjustRequest, db: Session = Depends(get_db))
         inv.damaged = max(0, inv.damaged + req.damaged_delta)
         inv.blocked = max(0, inv.blocked + req.blocked_delta)
         inv.version += 1
+    db.flush()
+    db.add(AuditLog(
+        entity_type="INVENTORY",
+        entity_id=inv.id,
+        action="INVENTORY_ADJUSTED",
+        user_id=owner.id,
+        details=f"Product {req.product_id} WH {req.warehouse_id} delta on_hand={req.on_hand_delta}, damaged={req.damaged_delta}, blocked={req.blocked_delta}",
+    ))
     db.commit()
     db.refresh(inv)
     return {"success": True, "available_stock": inv.available_stock}
