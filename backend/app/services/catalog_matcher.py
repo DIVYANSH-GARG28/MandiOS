@@ -1,22 +1,46 @@
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+from sqlalchemy import func
 from sqlalchemy.orm import Session
-from rapidfuzz import fuzz, process
-from app.models.models import Customer, Product, Warehouse
+from rapidfuzz import fuzz
+
+from app.models.models import Customer, Order, OrderItem, Product, Warehouse
+
 
 class CatalogMatcher:
     def __init__(self, db: Session, distributor_id: int = 1):
         self.db = db
         self.distributor_id = distributor_id
 
+    def get_customer_product_affinity(self, customer_id: Optional[int]) -> Dict[int, int]:
+        """Return historical order quantity per product_id for ranking (never overrides explicit attributes)."""
+        if not customer_id:
+            return {}
+        rows = (
+            self.db.query(OrderItem.product_id, func.sum(OrderItem.quantity))
+            .join(Order, OrderItem.order_id == Order.id)
+            .filter(
+                Order.distributor_id == self.distributor_id,
+                Order.customer_id == customer_id,
+                Order.status != "CANCELLED",
+            )
+            .group_by(OrderItem.product_id)
+            .all()
+        )
+        return {pid: int(qty or 0) for pid, qty in rows}
+
     def match_customer(self, query_text: str, score_cutoff: float = 65.0) -> Tuple[Optional[Customer], List[Dict[str, Any]], float]:
         """
         Fuzzy match customer using name, aliases, and regional variants.
         Detects ambiguity (e.g. 'Sharma' matching both Sharma Traders & Sharma Electricals).
         """
-        customers = self.db.query(Customer).filter(
-            Customer.distributor_id == self.distributor_id,
-            Customer.is_active == True,
-        ).all()
+        customers = (
+            self.db.query(Customer)
+            .filter(
+                Customer.distributor_id == self.distributor_id,
+                Customer.is_active == True,
+            )
+            .all()
+        )
         if not customers:
             return None, [], 0.0
 
@@ -42,18 +66,23 @@ class CatalogMatcher:
         # 2. Score every active customer once (avoiding alias crowding)
         query_tokens = set(query_lower.split())
         candidates = []
+        generic_tokens = {
+            "traders", "electricals", "electric", "lights", "light",
+            "house", "store", "works", "company", "world", "corporation",
+        }
         for c in customers:
             terms = [c.name.lower()]
             if c.alias_names:
                 terms.extend(a.strip().lower() for a in c.alias_names.split(",") if a.strip())
 
-            # Check distinctive multi-word alias match
             multi_alias_hit = any(" " in term and term in query_lower for term in terms[1:])
             if multi_alias_hit:
                 best_score = 99.0
             else:
-                # Score against customer name first-token & full name
-                name_tokens = [t for t in c.name.lower().split() if len(t) >= 4 and t not in {"traders", "electricals", "electric", "lights", "light", "house", "store", "works", "company", "world", "corporation"}]
+                name_tokens = [
+                    t for t in c.name.lower().split()
+                    if len(t) >= 4 and t not in generic_tokens
+                ]
                 token_hit = any(t in query_tokens for t in name_tokens)
                 best_score = max(
                     max(fuzz.partial_ratio(term, query_lower) for term in terms),
@@ -70,7 +99,6 @@ class CatalogMatcher:
 
         candidates.sort(key=lambda x: x["score"], reverse=True)
 
-        # Ambiguity check: if top 2+ candidates have close scores (e.g. Sharma Traders vs Sharma Electricals)
         if len(candidates) >= 2:
             top_score = candidates[0]["score"]
             second_score = candidates[1]["score"]
@@ -97,12 +125,13 @@ class CatalogMatcher:
         wattage_hint: Optional[int] = None,
         color_hint: Optional[str] = None,
         category_hint: Optional[str] = None,
+        customer_id: Optional[int] = None,
     ) -> Tuple[Optional[Product], List[Dict[str, Any]], str]:
         """
-        Match product by filtering and fuzzy matching SKU, brand, category, wattage, and CCT.
-        Handles ambiguities like Philips 18W Cool White vs Warm White, and returns NOT_FOUND
-        for unknown SKUs instead of guessing randomly.
-        Returns: (matched_product, clarification_options, match_reason)
+        Match product by filtering and scoring SKU, brand, category, wattage, and CCT.
+        Never invents missing attributes: triggers dynamic clarification across
+        distinguishing dimensions (brand -> wattage -> CCT) using optional customer
+        history purely to rank candidate ordering.
         """
         base_query = self.db.query(Product).filter(
             Product.distributor_id == self.distributor_id,
@@ -119,7 +148,6 @@ class CatalogMatcher:
 
         query = base_query
 
-        # 1. Filter by Brand if present or detectable
         brands = ["Philips", "Havells", "Syska", "Crompton", "Wipro", "Orient", "Polycab", "Halonix"]
         detected_brand = brand_hint
         if not detected_brand:
@@ -127,15 +155,12 @@ class CatalogMatcher:
                 if fuzz.partial_ratio(b.lower(), query_text.lower()) >= 85:
                     detected_brand = b
                     break
-
         if detected_brand:
             query = query.filter(Product.brand.ilike(f"%{detected_brand}%"))
 
-        # 2. Filter by Wattage if present
         if wattage_hint:
             query = query.filter(Product.wattage == wattage_hint)
 
-        # 3. Filter by Category (Panel, Batten, COB, Flood, Street, Strip)
         categories = ["Panel", "Batten", "COB", "Flood", "Street", "Strip", "Chandelier"]
         detected_cat = category_hint
         if not detected_cat:
@@ -149,58 +174,95 @@ class CatalogMatcher:
         has_spec_filters = bool(detected_brand or wattage_hint or detected_cat)
         matching_products = query.all()
 
-        # If specific filters matched nothing, return NOT_FOUND if brand/wattage/cat were specified
         if not matching_products:
             if has_spec_filters:
                 return None, [], "NOT_FOUND"
             matching_products = base_query.all()
 
-        # If color_hint provided, filter strictly if possible
         if color_hint:
-            color_matches = [p for p in matching_products if p.color_cct and color_hint.lower() in p.color_cct.lower()]
+            color_matches = [
+                p for p in matching_products
+                if p.color_cct and color_hint.lower() in p.color_cct.lower()
+            ]
             if color_matches:
                 matching_products = color_matches
+            elif has_spec_filters:
+                return None, [], "NOT_FOUND"
 
-        # Check for ambiguity: e.g. same brand and wattage, but different CCT (Cool White vs Warm White)
-        if len(matching_products) > 1 and not color_hint and (detected_brand or wattage_hint or detected_cat):
-            ccts = list(set(p.color_cct for p in matching_products if p.color_cct))
-            if len(ccts) > 1:
-                # Prioritize Cool White / Warm White core SKUs first
-                ordered = sorted(
-                    matching_products,
-                    key=lambda p: (0 if p.color_cct in ("Cool White", "Warm White") else 1, p.id),
-                )
-                clarification_options = [
-                    {
-                        "product_id": p.id,
-                        "sku": p.sku,
-                        "model_name": p.model_name,
-                        "brand": p.brand,
-                        "category": p.category,
-                        "wattage": p.wattage,
-                        "color_cct": p.color_cct,
-                        "price": float(p.base_price),
-                        "pack_size": p.pack_size,
-                    }
-                    for p in ordered[:4]
-                ]
-                return None, clarification_options, "CCT_AMBIGUOUS"
-
-        # If exactly one product found
         if len(matching_products) == 1:
             return matching_products[0], [], "EXACT_MATCH"
 
-        # Score remaining candidates against query_text with a minimum confidence cutoff
+        affinity = self.get_customer_product_affinity(customer_id)
+
+        def _serialize_candidate(p: Product) -> Dict[str, Any]:
+            return {
+                "product_id": p.id,
+                "sku": p.sku,
+                "model_name": p.model_name,
+                "brand": p.brand,
+                "category": p.category,
+                "wattage": p.wattage,
+                "color_cct": p.color_cct,
+                "price": float(p.base_price),
+                "pack_size": p.pack_size,
+                "history_qty": affinity.get(p.id, 0),
+            }
+
+        # Dynamic ambiguity detection across distinguishing attributes (only when spec filters narrowed >1 candidate)
+        if has_spec_filters and len(matching_products) > 1:
+            distinct_brands = sorted({p.brand for p in matching_products if p.brand})
+            distinct_wattages = sorted({p.wattage for p in matching_products if p.wattage is not None})
+            distinct_ccts = sorted({p.color_cct for p in matching_products if p.color_cct})
+
+            if not detected_brand and len(distinct_brands) > 1:
+                # Rank brands by customer purchase history first, then catalog order
+                brand_scores: Dict[str, int] = {b: 0 for b in distinct_brands}
+                for p in matching_products:
+                    if p.brand in brand_scores:
+                        brand_scores[p.brand] += affinity.get(p.id, 0)
+                ordered_brands = sorted(distinct_brands, key=lambda b: (-brand_scores[b], b))
+                options = []
+                for b in ordered_brands[:5]:
+                    rep = next(p for p in matching_products if p.brand == b)
+                    d = _serialize_candidate(rep)
+                    d["brand_qty_history"] = brand_scores[b]
+                    options.append(d)
+                return None, options, "BRAND_AMBIGUOUS"
+
+            if not wattage_hint and len(distinct_wattages) > 1:
+                watt_scores: Dict[int, int] = {w: 0 for w in distinct_wattages}
+                for p in matching_products:
+                    if p.wattage in watt_scores:
+                        watt_scores[p.wattage] += affinity.get(p.id, 0)
+                ordered_watts = sorted(distinct_wattages, key=lambda w: (-watt_scores[w], w))
+                options = []
+                for w in ordered_watts[:5]:
+                    rep = next(p for p in matching_products if p.wattage == w)
+                    options.append(_serialize_candidate(rep))
+                return None, options, "WATTAGE_AMBIGUOUS"
+
+            if not color_hint and len(distinct_ccts) > 1:
+                ordered = sorted(
+                    matching_products,
+                    key=lambda p: (
+                        -affinity.get(p.id, 0),
+                        0 if p.color_cct in ("Cool White", "Warm White") else 1,
+                        p.id,
+                    ),
+                )
+                return None, [_serialize_candidate(p) for p in ordered[:4]], "CCT_AMBIGUOUS"
+
+        # Score remaining candidates against query_text (plus subtle affinity tie-breaker ONLY within close score)
         scored = []
         for p in matching_products:
             searchable_text = f"{p.brand} {p.wattage}W {p.category} {p.color_cct} {p.model_name} {p.sku} {p.aliases or ''}"
             score = fuzz.token_set_ratio(searchable_text, query_text)
-            scored.append((score, p))
+            scored.append((score, affinity.get(p.id, 0), p))
 
-        scored.sort(key=lambda x: x[0], reverse=True)
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
         if scored and (has_spec_filters or scored[0][0] >= 55):
-            return scored[0][1], [], "FUZZY_MATCH"
+            return scored[0][2], [], "FUZZY_MATCH"
 
         return None, [], "NOT_FOUND"
 

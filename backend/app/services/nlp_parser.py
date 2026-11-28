@@ -93,13 +93,85 @@ CATEGORY_ALIASES = {
 }
 
 
+DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+DEVANAGARI_WORD_MAP = {
+    "शर्मा": "sharma",
+    "ट्रेडर्स": "traders",
+    "इलेक्ट्रिकल्स": "electricals",
+    "गुप्ता": "gupta",
+    "फिलिप्स": "philips",
+    "पिलिप्स": "philips",
+    "हैवेल्स": "havells",
+    "हेवेल्स": "havells",
+    "सिस्का": "syska",
+    "सिसका": "syska",
+    "क्रॉम्पटन": "crompton",
+    "विप्रो": "wipro",
+    "पैनल": "panel",
+    "बैटन": "batten",
+    "पट्टी": "patti",
+    "लाइट": "light",
+    "लाइट्स": "lights",
+    "वॉट": "watt",
+    "वाट": "watt",
+    "पीस": "pieces",
+    "पीसेज": "pieces",
+    "कार्टन": "carton",
+    "पेटी": "peti",
+    "पचास": "50",
+    "सौ": "100",
+    "ढाई": "dhai",
+    "डेढ़": "dedh",
+    "बवाना": "bawana",
+    "गोदाम": "godown",
+    "कूल": "cool",
+    "वॉर्म": "warm",
+    "व्हाइट": "white",
+    "सफेद": "safed",
+    "पीला": "peela",
+    "और": "aur",
+    "नहीं": "nahi",
+    "हटाओ": "hatao",
+    "ऑर्डर": "order",
+    "बनाओ": "banao",
+    "कन्फर्म": "confirm",
+    "करो": "karo",
+    "के लिए": "ke liye",
+    "से": "se",
+}
+
+PHONETIC_REPLACEMENTS = {
+    "pilips": "philips",
+    "philip": "philips",
+    "fillips": "philips",
+    "havels": "havells",
+    "havel": "havells",
+    "hevels": "havells",
+    "siskaa": "syska",
+    "siska": "syska",
+    "krompton": "crompton",
+    "wott": "watt",
+    "vaat": "watt",
+    "bavana": "bawana",
+    "bhagirat": "bhagirath",
+    "pachas": "pachaas",
+    "pichas": "pachaas",
+}
+
+
 def normalize_text(text: str) -> str:
-    """Clean and normalize transcript for Indian speech / accents without breaking decimals."""
-    t = text.lower().strip()
+    """Clean and normalize transcript for Hindi Devanagari, Hinglish, and regional NCR accents."""
+    t = text.translate(DEVANAGARI_DIGITS).lower().strip()
+    for dev, lat in DEVANAGARI_WORD_MAP.items():
+        if dev in t:
+            t = t.replace(dev, f" {lat} ")
     # Preserve decimal points in numbers like 2.5; strip punctuation elsewhere
     t = re.sub(r"(?<!\d)\.(?!\d)|(?<=\d)\.(?!\d)|(?<!\d)\.(?=\d)", " ", t)
-    t = re.sub(r"[!?]", " ", t)
+    t = re.sub(r"[!?।]", " ", t)
     t = re.sub(r",", " ", t)
+    for src, dst in PHONETIC_REPLACEMENTS.items():
+        t = re.sub(r"\b" + re.escape(src) + r"\b", dst, t)
     t = re.sub(r"\s+", " ", t).strip()
     return t
 

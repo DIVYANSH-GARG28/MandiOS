@@ -16,6 +16,8 @@ import {
   patchDraftItem,
   deleteDraftItem,
   cancelServerDraft,
+  fetchCustomerHistory,
+  CustomerHistoryResponse,
 } from '../services/api';
 import { speechManager } from '../services/speech';
 
@@ -99,6 +101,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   const [canConfirm, setCanConfirm] = useState<boolean>(false);
   const [isCommitting, setIsCommitting] = useState<boolean>(false);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
+  const [customerHistory, setCustomerHistory] = useState<CustomerHistoryResponse | null>(null);
 
   const [history, setHistory] = useState<Array<{ sender: 'user' | 'system'; text: string; time: string }>>([
     { sender: 'system', text: 'Namaste! Apna order boliye.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
@@ -133,6 +136,24 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   useEffect(() => {
     voiceStepRef.current = voiceStep;
   }, [voiceStep]);
+
+  useEffect(() => {
+    if (!draft.customer_id) {
+      setCustomerHistory(null);
+      return;
+    }
+    let active = true;
+    fetchCustomerHistory(draft.customer_id)
+      .then(data => {
+        if (active) setCustomerHistory(data);
+      })
+      .catch(() => {
+        if (active) setCustomerHistory(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [draft.customer_id]);
 
   // Network online/offline listeners
   useEffect(() => {
@@ -776,6 +797,26 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                   {draft.warehouse_name || 'Bawana Industrial Godown'}
                 </span>
               </div>
+
+              {customerHistory && Array.isArray(customerHistory.frequent_skus) && customerHistory.frequent_skus.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-blue-50/60 border border-blue-100 space-y-1.5">
+                  <div className="text-[10px] font-bold text-blue-700 uppercase">
+                    Customer Frequent SKUs (Add via Voice or Tap)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {customerHistory.frequent_skus.slice(0, 3).map(s => (
+                      <button
+                        key={s.product_id}
+                        type="button"
+                        onClick={() => handleExecuteInstruction(`add 10 ${s.sku}`)}
+                        className="px-2 py-1 rounded bg-white border border-blue-200 hover:border-blue-400 text-[10px] font-semibold text-blue-800"
+                      >
+                        + {s.brand} {s.wattage ? `${s.wattage}W` : ''} ({s.total_qty} ordered)
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="pt-2">
                 <div className="text-[11px] font-bold text-slate-400 uppercase mb-2">Order Items</div>

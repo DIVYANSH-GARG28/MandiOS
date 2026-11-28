@@ -286,6 +286,40 @@ export async function fetchCustomers(search?: string): Promise<Customer[]> {
   return res.json();
 }
 
+export interface CustomerHistoryResponse {
+  customer_id: number;
+  customer_name: string;
+  total_orders: number;
+  total_spend: number;
+  frequent_skus: Array<{
+    product_id: number;
+    sku: string;
+    brand: string;
+    model_name: string;
+    category: string;
+    wattage?: number;
+    color_cct?: string;
+    base_price: number;
+    total_qty: number;
+    order_count: number;
+    last_ordered_at?: string;
+  }>;
+  recent_orders: Array<{
+    id: number;
+    order_number: string;
+    status: string;
+    total_amount: number;
+    created_at?: string;
+    item_count: number;
+  }>;
+}
+
+export async function fetchCustomerHistory(customerId: number): Promise<CustomerHistoryResponse> {
+  const res = await apiFetch(`/customers/${customerId}/history`);
+  if (!res.ok) throw new Error('Failed to fetch customer purchase history');
+  return res.json();
+}
+
 export async function fetchApprovals(status?: string): Promise<ApprovalRequest[]> {
   const params = new URLSearchParams();
   if (status) params.append('status', status);

@@ -163,6 +163,42 @@ def apply_clarification(
                 raise HTTPException(status_code=400, detail=str(e))
         else:
             draft.items.append(service.build_resolved_item(prod, 0, "PCS"))
+    elif req.field in ("attribute_brand", "attribute_wattage"):
+        idx = req.item_index if (req.item_index is not None and 0 <= req.item_index < len(draft.items)) else next(
+            (i for i, x in enumerate(draft.items) if not x.resolved), 0
+        )
+        if not draft.items or not (0 <= idx < len(draft.items)):
+            raise HTTPException(status_code=400, detail="No draft item to clarify")
+        target = draft.items[idx]
+        if req.field == "attribute_brand":
+            target.brand = str(req.value)
+        else:
+            target.wattage = int(req.value)
+        prod, prod_cands, reason = service._resolve_single_clause(
+            f"{target.brand or ''} {target.wattage or ''}W {target.category or ''}".lower(),
+            eff_brand=target.brand,
+            eff_wattage=target.wattage,
+            eff_color=target.color_cct,
+            eff_category=target.category,
+            customer_id=draft.customer_id,
+        )
+        if prod:
+            unit = target.pack_units or "PCS"
+            raw_qty = target.cartons if (unit == "CARTON" and target.cartons) else target.quantity
+            draft.items[idx] = service.build_resolved_item(prod, raw_qty, unit)
+        elif reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
+            speech_msg, opts = service.build_product_clarification(reason, prod_cands, idx)
+            service.recalculate_draft_totals(draft)
+            persisted = service._persist_draft(draft, rec, current_user.id, "CLARIFICATION", f"Selected {req.field}: {req.value}")
+            return VoiceProcessResponse(
+                step="CLARIFICATION",
+                speech_response=speech_msg,
+                transcript=f"Selected {req.field}: {req.value}",
+                normalized_text=f"selected {req.field} {req.value}".lower(),
+                intent="CREATE_ORDER",
+                draft=persisted,
+                clarifications=opts,
+            )
     elif req.field == "remove_item":
         idx = int(req.value)
         if 0 <= idx < len(draft.items):

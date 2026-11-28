@@ -420,6 +420,7 @@ class VoiceService:
         eff_wattage: Optional[int] = None,
         eff_color: Optional[str] = None,
         eff_category: Optional[str] = None,
+        customer_id: Optional[int] = None,
     ) -> tuple[Optional[Product], List[Dict[str, Any]], str]:
         return self.matcher.match_product(
             clause_norm,
@@ -427,7 +428,66 @@ class VoiceService:
             wattage_hint=eff_wattage or extract_wattage(clause_norm),
             color_hint=eff_color or extract_color_cct(clause_norm),
             category_hint=eff_category or extract_category(clause_norm),
+            customer_id=customer_id,
         )
+
+    @staticmethod
+    def build_product_clarification(
+        reason: str,
+        prod_cands: List[Dict[str, Any]],
+        item_idx: int,
+    ) -> tuple[str, List[ClarificationOption]]:
+        if reason == "BRAND_AMBIGUOUS":
+            brands = [p["brand"] for p in prod_cands]
+            speech = f"Kaunsa brand chahiye: {', '.join(brands[:4])}?"
+            options = [
+                ClarificationOption(
+                    field="attribute_brand",
+                    label=p["brand"],
+                    value=p["brand"],
+                    detail=(
+                        f"{p['category']} (e.g. {p['wattage']}W)"
+                        + (" • Frequent choice" if p.get("brand_qty_history", 0) > 0 else "")
+                    ),
+                    confidence=90.0,
+                    item_index=item_idx,
+                )
+                for p in prod_cands
+            ]
+            return speech, options
+
+        if reason == "WATTAGE_AMBIGUOUS":
+            brand_name = prod_cands[0]["brand"]
+            watts = [f"{p['wattage']}W" for p in prod_cands if p.get("wattage") is not None]
+            speech = f"{brand_name} mein kitne watt chahiye: {', '.join(watts[:4])}?"
+            options = [
+                ClarificationOption(
+                    field="attribute_wattage",
+                    label=f"{p['brand']} {p['wattage']}W",
+                    value=p["wattage"],
+                    detail=f"{p['category']} | Price from ₹{p['price']:.2f}",
+                    confidence=90.0,
+                    item_index=item_idx,
+                )
+                for p in prod_cands
+            ]
+            return speech, options
+
+        brand_name = prod_cands[0]["brand"]
+        w = prod_cands[0]["wattage"]
+        speech = f"{brand_name} {w}W mein Warm White chahiye ya Cool White?"
+        options = [
+            ClarificationOption(
+                field="product",
+                label=f"{p['brand']} {p['model_name']} ({p['color_cct']})",
+                value=p["product_id"],
+                detail=f"SKU: {p['sku']} | Price: ₹{p['price']:.2f}",
+                confidence=90.0,
+                item_index=item_idx,
+            )
+            for p in prod_cands
+        ]
+        return speech, options
 
     def process_voice_turn(self, req: VoiceProcessRequest) -> VoiceProcessResponse:
         raw_text = req.text.strip()
@@ -713,6 +773,7 @@ class VoiceService:
                 eff_wattage=wattage_ans,
                 eff_color=color_ans,
                 eff_category=category_ans,
+                customer_id=draft.customer_id,
             )
             if prod:
                 final_qty = qty_ans if qty_ans is not None else pending_item.quantity
@@ -729,26 +790,20 @@ class VoiceService:
                         draft=draft,
                     )
                 return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
-            if reason == "CCT_AMBIGUOUS" and prod_cands:
+            if reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
+                pending_item.brand = brand_ans
+                pending_item.wattage = wattage_ans
+                pending_item.category = category_ans
+                speech_msg, opts = self.build_product_clarification(reason, prod_cands, pending_idx)
                 persisted = self._persist_draft(draft, draft_rec, req.user_id, "CLARIFICATION", raw_text)
                 return VoiceProcessResponse(
                     step="CLARIFICATION",
-                    speech_response=f"{prod_cands[0]['brand']} {prod_cands[0]['wattage']}W mein Warm White chahiye ya Cool White?",
+                    speech_response=speech_msg,
                     transcript=raw_text,
                     normalized_text=normalized,
                     intent=intent,
                     draft=persisted,
-                    clarifications=[
-                        ClarificationOption(
-                            field="product",
-                            label=f"{p['brand']} {p['model_name']} ({p['color_cct']})",
-                            value=p["product_id"],
-                            detail=f"SKU: {p['sku']} | Price: ₹{p['price']:.2f}",
-                            confidence=90.0,
-                            item_index=pending_idx,
-                        )
-                        for p in prod_cands
-                    ],
+                    clarifications=opts,
                 )
 
         # 9. Targeted Quantity/Unit/Product Correction on Existing Resolved Draft
@@ -888,28 +943,18 @@ class VoiceService:
                 eff_wattage=c_watt,
                 eff_color=c_color,
                 eff_category=c_cat,
+                customer_id=draft.customer_id,
             )
 
-            if reason == "CCT_AMBIGUOUS" and prod_cands:
-                brand_name = prod_cands[0]["brand"]
-                w = prod_cands[0]["wattage"]
-                clarification_speech = f"{brand_name} {w}W mein Warm White chahiye ya Cool White?"
+            if reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
                 item_idx = len(new_items)
-                pending_clarifications = [
-                    ClarificationOption(
-                        field="product",
-                        label=f"{p['brand']} {p['model_name']} ({p['color_cct']})",
-                        value=p["product_id"],
-                        detail=f"SKU: {p['sku']} | Price: ₹{p['price']:.2f}",
-                        confidence=90.0,
-                        item_index=item_idx,
-                    )
-                    for p in prod_cands
-                ]
+                clarification_speech, pending_clarifications = self.build_product_clarification(
+                    reason, prod_cands, item_idx
+                )
                 new_items.append(OrderDraftItem(
-                    brand=brand_name,
+                    brand=c_brand,
                     category=c_cat or prod_cands[0].get("category"),
-                    wattage=w,
+                    wattage=c_watt,
                     quantity=int(c_qty) if c_qty is not None and float(c_qty).is_integer() else 0,
                     pack_units=c_unit,
                     cartons=float(c_qty) if (c_qty is not None and c_unit == "CARTON") else None,

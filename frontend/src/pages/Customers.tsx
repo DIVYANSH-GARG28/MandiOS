@@ -4,12 +4,28 @@ import {
   Building, MapPin, AlertCircle, ArrowUpRight
 } from 'lucide-react';
 import { Customer } from '../types';
-import { fetchCustomers } from '../services/api';
+import { fetchCustomers, fetchCustomerHistory, CustomerHistoryResponse } from '../services/api';
 
 export const Customers: React.FC = () => {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [selectedHistory, setSelectedHistory] = useState<CustomerHistoryResponse | null>(null);
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+
+  const handleOpenHistory = (customerId: number) => {
+    if (selectedHistory?.customer_id === customerId) {
+      setSelectedHistory(null);
+      return;
+    }
+    setHistoryLoading(true);
+    fetchCustomerHistory(customerId)
+      .then(data => {
+        setSelectedHistory(data);
+        setHistoryLoading(false);
+      })
+      .catch(() => setHistoryLoading(false));
+  };
 
   useEffect(() => {
     fetchCustomers(searchTerm)
@@ -132,12 +148,85 @@ export const Customers: React.FC = () => {
                       Avail: ₹{Math.max(0, limit - outstanding).toLocaleString('en-IN')}
                     </span>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenHistory(c.id)}
+                    className="w-full mt-2 py-1.5 text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors flex items-center justify-center space-x-1"
+                  >
+                    <span>{selectedHistory?.customer_id === c.id ? 'Hide Purchase History' : 'View Purchase History'}</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
                 </div>
               </div>
             );
           })
         )}
       </div>
+
+      {/* Customer Purchase History Drawer */}
+      {(historyLoading || selectedHistory) && (
+        <div className="bg-white rounded-xl border border-blue-200 p-5 shadow-sm space-y-4">
+          {historyLoading ? (
+            <div className="text-xs text-slate-500">Loading purchase history...</div>
+          ) : selectedHistory ? (
+            <>
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-base font-black text-slate-900">{selectedHistory.customer_name} — Purchase History</h2>
+                  <p className="text-xs text-slate-500">
+                    {selectedHistory.total_orders} confirmed/active orders • Total Spend ₹{selectedHistory.total_spend.toLocaleString('en-IN')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedHistory(null)}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <div className="font-bold text-slate-600 uppercase text-[11px] mb-2">Top Purchased SKUs</div>
+                  {selectedHistory.frequent_skus.length === 0 ? (
+                    <div className="text-slate-400">No historical SKUs recorded yet.</div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {selectedHistory.frequent_skus.map(s => (
+                        <div key={s.product_id} className="flex justify-between p-2 rounded-lg bg-slate-50 border border-slate-100">
+                          <div>
+                            <div className="font-bold text-slate-800">{s.brand} {s.model_name}</div>
+                            <div className="text-[10px] font-mono text-slate-500">{s.sku} ({s.color_cct || s.category})</div>
+                          </div>
+                          <div className="text-right font-bold text-blue-700">{s.total_qty} pcs</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="font-bold text-slate-600 uppercase text-[11px] mb-2">Recent Orders</div>
+                  {selectedHistory.recent_orders.length === 0 ? (
+                    <div className="text-slate-400">No orders placed yet.</div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {selectedHistory.recent_orders.map(o => (
+                        <div key={o.id} className="flex justify-between p-2 rounded-lg bg-slate-50 border border-slate-100">
+                          <div>
+                            <div className="font-bold text-slate-800 font-mono">{o.order_number}</div>
+                            <div className="text-[10px] text-slate-500">{o.item_count} items • {o.status}</div>
+                          </div>
+                          <div className="text-right font-bold text-slate-900">₹{o.total_amount.toLocaleString('en-IN')}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 };
