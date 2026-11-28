@@ -19,6 +19,8 @@ import {
   fetchCustomerHistory,
   CustomerHistoryResponse,
   transcribeAudioBlob,
+  submitWhatsAppIntake,
+  submitSlipOcrIntake,
 } from '../services/api';
 import { speechManager } from '../services/speech';
 
@@ -107,6 +109,9 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   const [isCommitting, setIsCommitting] = useState<boolean>(false);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [customerHistory, setCustomerHistory] = useState<CustomerHistoryResponse | null>(null);
+  const [showWhatsAppPaste, setShowWhatsAppPaste] = useState<boolean>(false);
+  const [whatsAppText, setWhatsAppText] = useState<string>('');
+  const [ocrUncertainFields, setOcrUncertainFields] = useState<Array<{ line?: number; text?: string; reason: string; detail?: string }>>([]);
 
   const [history, setHistory] = useState<Array<{ sender: 'user' | 'system'; text: string; time: string }>>([
     { sender: 'system', text: 'Namaste! Apna order boliye.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
@@ -399,6 +404,37 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     }
   };
 
+  const handleSubmitWhatsAppText = async () => {
+    const cleaned = whatsAppText.trim();
+    if (!cleaned) return;
+    setVoiceError(null);
+    setOcrUncertainFields([]);
+    setVoiceStep('PARSING');
+    try {
+      const res = await submitWhatsAppIntake(cleaned, draft.draft_id, selectedWarehouse?.id);
+      setShowWhatsAppPaste(false);
+      setWhatsAppText('');
+      applyServerResponse(res.voice_response, `[WhatsApp] ${cleaned}`);
+    } catch (err: any) {
+      setVoiceStep('FAILED');
+      setVoiceError(err.message || 'WhatsApp intake failed');
+    }
+  };
+
+  const handleUploadSlipPhoto = async (file: File) => {
+    setVoiceError(null);
+    setOcrUncertainFields([]);
+    setVoiceStep('TRANSCRIBING');
+    try {
+      const res = await submitSlipOcrIntake(file, draft.draft_id, selectedWarehouse?.id);
+      setOcrUncertainFields(res.ocr?.uncertain_fields || []);
+      applyServerResponse(res.voice_response, `[Slip OCR ${res.ocr?.mean_confidence ?? 0}%] ${res.ocr?.extracted_text || ''}`);
+    } catch (err: any) {
+      setVoiceStep('FAILED');
+      setVoiceError(err.message || 'Handwritten slip OCR failed');
+    }
+  };
+
   const handleSelectClarification = async (option: ClarificationOption) => {
     try {
       setVoiceError(null);
@@ -677,7 +713,65 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                   }}
                 />
               </label>
+              <button
+                type="button"
+                onClick={() => setShowWhatsAppPaste(prev => !prev)}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800"
+              >
+                WhatsApp Order Paste
+              </button>
+              <label className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-800 cursor-pointer">
+                Slip OCR Photo
+                <input
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp,.bmp,image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleUploadSlipPhoto(f);
+                    e.currentTarget.value = '';
+                  }}
+                />
+              </label>
             </div>
+            {showWhatsAppPaste && (
+              <div className="mt-3 w-full p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl text-left space-y-2">
+                <div className="text-[11px] font-bold text-emerald-900 uppercase">WhatsApp Multiline Message Simulator</div>
+                <textarea
+                  rows={3}
+                  value={whatsAppText}
+                  onChange={(e) => setWhatsAppText(e.target.value)}
+                  placeholder={"Sharma Traders\n- 10 Philips 18W cool white panel\n- 15 Havells 36W batten"}
+                  className="w-full bg-white border border-emerald-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <div className="flex justify-end space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowWhatsAppPaste(false)}
+                    className="px-2.5 py-1 text-xs font-bold text-slate-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSubmitWhatsAppText}
+                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold"
+                  >
+                    Extract WhatsApp Draft
+                  </button>
+                </div>
+              </div>
+            )}
+            {ocrUncertainFields.length > 0 && (
+              <div className="mt-3 w-full p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-[11px] text-amber-900 text-left">
+                <span className="font-bold">OCR Verification Needed: </span>
+                {ocrUncertainFields.map((u, idx) => (
+                  <span key={idx} className="mr-2">
+                    {u.line ? `Line ${u.line} ("${u.text}")` : u.detail || u.reason}
+                  </span>
+                ))}
+              </div>
+            )}
             <p className="text-xs text-slate-500 max-w-md mt-2">
               "Sharma Traders ke liye 50 Philips 18 watt cool white panels ka order banao, Bawana godown se."
             </p>

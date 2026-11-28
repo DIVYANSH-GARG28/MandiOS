@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     WHISPER_CACHE_DIR: str = "~/.cache/mandiflow/whisper"
     AUDIO_RETENTION_SECONDS: int = 0
     MAX_AUDIO_UPLOAD_BYTES: int = 15 * 1024 * 1024  # 15 MB
+    MAX_IMAGE_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MB
+
+    # WhatsApp Live Webhook Adapter (disabled unless configured)
+    WHATSAPP_WEBHOOK_ENABLED: bool = False
+    WHATSAPP_APP_SECRET: str = ""
+    WHATSAPP_VERIFY_TOKEN: str = ""
 
     model_config = ConfigDict(case_sensitive=True)
 

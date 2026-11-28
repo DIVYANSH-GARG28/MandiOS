@@ -213,6 +213,45 @@ export async function transcribeAudioBlob(file: Blob, filename: string = 'record
   return res.json();
 }
 
+export async function submitWhatsAppIntake(
+  text: string,
+  draftId?: string,
+  selectedWarehouseId?: number
+): Promise<{ intake_event_id: string; channel: string; voice_response: VoiceProcessResponse }> {
+  const res = await apiFetch('/intake/whatsapp-text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, draft_id: draftId, selected_warehouse_id: selectedWarehouseId }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'WhatsApp intake failed' }));
+    throw new Error(err.detail || 'WhatsApp intake failed');
+  }
+  return res.json();
+}
+
+export async function submitSlipOcrIntake(
+  file: File,
+  draftId?: string,
+  selectedWarehouseId?: number
+): Promise<{
+  intake_event_id: string;
+  channel: string;
+  ocr: { extracted_text: string; mean_confidence: number; uncertain_fields: Array<{ line?: number; text?: string; reason: string; detail?: string }> };
+  voice_response: VoiceProcessResponse;
+}> {
+  const formData = new FormData();
+  formData.append('file', file, file.name);
+  if (draftId) formData.append('draft_id', draftId);
+  if (selectedWarehouseId) formData.append('selected_warehouse_id', String(selectedWarehouseId));
+  const res = await apiFetch('/intake/slip-ocr', { method: 'POST', body: formData });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Slip OCR intake failed' }));
+    throw new Error(err.detail || 'Slip OCR intake failed');
+  }
+  return res.json();
+}
+
 export async function fetchOrders(status?: string, customerId?: number, warehouseId?: number): Promise<Order[]> {
   const params = new URLSearchParams();
   if (status) params.append('status', status);

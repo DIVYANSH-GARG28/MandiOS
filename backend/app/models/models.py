@@ -279,3 +279,24 @@ class OrderDraftRecord(Base):
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class IntakeEvent(Base):
+    __tablename__ = "intake_events"
+    __table_args__ = (
+        UniqueConstraint("distributor_id", "external_message_id", name="uq_distributor_intake_ext_msg_id"),
+    )
+
+    id = Column(String(36), primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    channel = Column(String(30), nullable=False, index=True)
+    external_message_id = Column(String(128), nullable=True, index=True)
+    sender_ref = Column(String(128), nullable=True)
+    raw_payload_text = Column(Text, nullable=True)
+    extracted_text = Column(Text, nullable=False)
+    confidence = Column(Numeric(5, 2), nullable=True)
+    uncertain_fields_json = Column(Text, nullable=True)
+    processing_state = Column(String(30), default="RECEIVED", nullable=False)
+    draft_id = Column(String(36), ForeignKey("order_drafts.id"), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
