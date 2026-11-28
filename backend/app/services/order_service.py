@@ -380,7 +380,12 @@ class OrderService:
                 self.db.expire(customer)
                 customer_refreshed = self.db.query(Customer).filter(Customer.id == customer.id).first()
 
-                tally_xml = generate_tally_sales_order_xml(order, customer_refreshed, processed_items)
+                tally_xml = generate_tally_sales_order_xml(
+                    order,
+                    customer_refreshed,
+                    processed_items,
+                    warehouse_name=warehouse.name,
+                )
                 enqueue_tally_sync(self.db, order.id, tally_xml, distributor_id=dist_id)
 
             self.db.add(AuditLog(

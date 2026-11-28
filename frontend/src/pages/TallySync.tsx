@@ -4,7 +4,13 @@ import {
   Copy, Check, FileCode, Shield, Layers, Server
 } from 'lucide-react';
 import { TallyQueueItem } from '../types';
-import { fetchTallyQueue, syncTallyEntry, fetchTallyReconciliation } from '../services/api';
+import {
+  fetchTallyQueue,
+  syncTallyEntry,
+  fetchTallyReconciliation,
+  reconcileUnknownTallyItem,
+  downloadTallyXml,
+} from '../services/api';
 
 export const TallySync: React.FC = () => {
   const [queue, setQueue] = useState<TallyQueueItem[]>([]);
@@ -100,6 +106,14 @@ export const TallySync: React.FC = () => {
             <span className="text-blue-600 font-bold block uppercase text-[10px]">Sync Health</span>
             <span className="text-xl font-black text-blue-700 mt-1 block">{reconciliation.sync_health_percentage}%</span>
           </div>
+          {Array.isArray(reconciliation.discrepancies) && reconciliation.discrepancies.length > 0 && (
+            <div className="col-span-2 sm:col-span-4 bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
+              <strong className="font-bold">Reconciliation Discrepancies ({reconciliation.discrepancies.length}): </strong>
+              {reconciliation.discrepancies.map((d: any, i: number) => (
+                <span key={i} className="mr-3 font-mono text-[11px]">{d.order_number}: {d.issue}</span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -167,7 +181,24 @@ export const TallySync: React.FC = () => {
                         <span>Inspect XML</span>
                       </button>
 
-                      {item.status !== 'SYNCED' && (
+                      <button
+                        onClick={() => downloadTallyXml(item.id, item.order_number)}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold inline-flex items-center space-x-1"
+                      >
+                        <span>XML</span>
+                      </button>
+
+                      {item.status === 'UNKNOWN_NEEDS_RECONCILIATION' ? (
+                        <button
+                          onClick={async () => {
+                            await reconcileUnknownTallyItem(item.id, 'MARK_SYNCED_IN_TALLY');
+                            loadData();
+                          }}
+                          className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-xs font-bold inline-flex items-center space-x-1"
+                        >
+                          <span>Mark Reconciled</span>
+                        </button>
+                      ) : item.status !== 'SYNCED' && (
                         <button
                           onClick={() => handleSyncItem(item.id)}
                           disabled={syncingId === item.id}

@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     # Tally Integration Defaults
     TALLY_ENDPOINT: str = "http://localhost:9000"
     TALLY_SIMULATION_MODE: bool = True
+    TALLY_COMPANY_NAME: str = "DELHI ELECTRICAL TRADERS"
+    TALLY_SOURCE_STATE: str = "Delhi"
+    TALLY_ALLOWLIST_HOSTS: List[str] = ["localhost", "127.0.0.1", "::1"]
+    TALLY_TIMEOUT_SECONDS: float = 5.0
 
     # Speech Recognition Defaults
     DEFAULT_SPEECH_LANG: str = "hi-IN"

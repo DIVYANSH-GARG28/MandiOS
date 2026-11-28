@@ -231,10 +231,12 @@ export interface TallyQueueItem {
   order_id: number;
   order_number?: string;
   customer_name?: string;
-  status: 'PENDING' | 'SYNCED' | 'FAILED';
+  status: 'PENDING' | 'SYNCING' | 'SYNCED' | 'FAILED' | 'UNKNOWN_NEEDS_RECONCILIATION';
   attempts: number;
   last_error?: string;
   tally_xml: string;
+  next_retry_at?: string;
+  tally_voucher_guid?: string;
   sync_timestamp?: string;
   created_at: string;
 }

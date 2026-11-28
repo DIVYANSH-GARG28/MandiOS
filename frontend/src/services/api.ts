@@ -449,6 +449,35 @@ export async function fetchTallyReconciliation(): Promise<any> {
   return res.json();
 }
 
+export async function reconcileUnknownTallyItem(
+  queueId: number,
+  action: 'MARK_SYNCED_IN_TALLY' | 'RESET_TO_PENDING',
+  voucherGuid?: string
+): Promise<any> {
+  const res = await apiFetch('/tally/reconcile-unknown', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ queue_id: queueId, action, voucher_guid: voucherGuid }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Reconciliation failed' }));
+    throw new Error(err.detail || 'Reconciliation failed');
+  }
+  return res.json();
+}
+
+export async function downloadTallyXml(queueId: number, orderNumber?: string): Promise<void> {
+  const res = await apiFetch(`/tally/queue/${queueId}/xml`);
+  if (!res.ok) throw new Error('Failed to download Tally XML');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${orderNumber || `tally-queue-${queueId}`}.xml`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export async function fetchWarehouses(): Promise<Warehouse[]> {
   const res = await apiFetch('/settings/warehouses');
   if (!res.ok) throw new Error('Failed to fetch warehouses');

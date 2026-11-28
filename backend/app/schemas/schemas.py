@@ -214,6 +214,8 @@ class TallyQueueRead(BaseModel):
     attempts: int
     last_error: Optional[str] = None
     tally_xml: str
+    next_retry_at: Optional[datetime] = None
+    tally_voucher_guid: Optional[str] = None
     sync_timestamp: Optional[datetime] = None
     created_at: datetime
 
