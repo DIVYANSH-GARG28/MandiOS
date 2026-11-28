@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  RefreshCw, Code, CheckCircle2, AlertCircle, Play,
-  Copy, Check, FileCode, Shield, Layers, Server
+  RefreshCw, Code, Play,
+  Copy, Check, FileCode, Server
 } from 'lucide-react';
 import { TallyQueueItem } from '../types';
 import {
@@ -15,14 +15,28 @@ import {
 export const TallySync: React.FC = () => {
   const [queue, setQueue] = useState<TallyQueueItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [selectedXml, setSelectedXml] = useState<string | null>(null);
   const [simulateFailure, setSimulateFailure] = useState<boolean>(false);
   const [syncingId, setSyncingId] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [reconciliation, setReconciliation] = useState<any>(null);
 
-  const loadData = () => {
-    setLoading(true);
+  const loadData = useCallback(() => {
+    Promise.all([fetchTallyQueue(), fetchTallyReconciliation()])
+      .then(([qData, rData]) => {
+        setQueue(qData);
+        setReconciliation(rData);
+        setSyncError(null);
+        setLoading(false);
+      })
+      .catch(err => {
+        setSyncError(err?.message || 'Failed to load Tally queue');
+        setLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
     Promise.all([fetchTallyQueue(), fetchTallyReconciliation()])
       .then(([qData, rData]) => {
         setQueue(qData);
@@ -30,22 +44,20 @@ export const TallySync: React.FC = () => {
         setLoading(false);
       })
       .catch(err => {
-        console.error(err);
+        setSyncError(err?.message || 'Failed to load Tally queue');
         setLoading(false);
       });
-  };
-
-  useEffect(() => {
-    loadData();
   }, []);
 
   const handleSyncItem = async (queueId: number) => {
     setSyncingId(queueId);
+    setSyncError(null);
     try {
       await syncTallyEntry(queueId, simulateFailure);
       setSyncingId(null);
       loadData();
     } catch (err: any) {
+      setSyncError(err?.message || 'Tally sync failed');
       setSyncingId(null);
       loadData();
     }
@@ -59,6 +71,12 @@ export const TallySync: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {syncError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold flex items-center justify-between">
+          <span>{syncError}</span>
+          <button type="button" onClick={loadData} className="underline ml-3">Retry</button>
+        </div>
+      )}
       {/* Simulation Banner */}
       <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
         <div className="flex items-center space-x-2 text-blue-900">

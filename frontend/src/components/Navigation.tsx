@@ -55,14 +55,14 @@ export const Navigation: React.FC<NavigationProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             {/* Logo */}
-            <div className="flex items-center space-x-2.5 cursor-pointer" onClick={() => onTabChange('dashboard')}>
-              <div className="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white font-bold shadow-md shadow-blue-500/20">
-                <Mic className="w-5 h-5" />
+            <div className="flex items-center space-x-2 cursor-pointer min-w-0 shrink" onClick={() => onTabChange('dashboard')}>
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white font-bold shadow-md shadow-blue-500/20 shrink-0">
+                <Mic className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
-              <div>
-                <div className="flex items-center space-x-1.5">
-                  <span className="font-black text-lg text-slate-900 tracking-tight">MandiFlow</span>
-                  <span className="text-[10px] font-black px-1.5 py-0.2 rounded bg-blue-100 text-blue-700">OS</span>
+              <div className="min-w-0">
+                <div className="flex items-center space-x-1">
+                  <span className="font-black text-base sm:text-lg text-slate-900 tracking-tight truncate">MandiFlow</span>
+                  <span className="hidden xs:inline sm:inline text-[10px] font-black px-1.5 py-0.2 rounded bg-blue-100 text-blue-700">OS</span>
                 </div>
                 <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider hidden sm:block">
                   Delhi NCR Wholesale Voice OS
@@ -71,10 +71,10 @@ export const Navigation: React.FC<NavigationProps> = ({
             </div>
 
             {/* Quick Godown, Language & User Role Controls */}
-            <div className="flex items-center space-x-2 sm:space-x-3">
+            <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
               {/* Language Switcher Pill */}
               <select
-                className="bg-slate-100 font-bold text-slate-700 text-xs px-2 py-1.5 rounded-lg border-none focus:outline-none cursor-pointer"
+                className="bg-slate-100 font-bold text-slate-700 text-[11px] sm:text-xs px-1.5 sm:px-2 py-1.5 rounded-lg border-none focus:outline-none cursor-pointer"
                 value={currentLang}
                 onChange={(e) => onLangChange(e.target.value as Language)}
               >
@@ -103,11 +103,11 @@ export const Navigation: React.FC<NavigationProps> = ({
               {/* Authenticated User Badge & Switch Role */}
               <button
                 onClick={onRequestRoleSwitch}
-                className="flex items-center space-x-1.5 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-blue-900 transition-colors"
+                className="flex items-center space-x-1 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-bold text-blue-900 transition-colors"
                 title="Switch authenticated role"
               >
-                <UserCircle className="w-3.5 h-3.5 text-blue-600" />
-                <span>{currentUser.full_name.split(' ')[0]} ({currentUser.role.toUpperCase()})</span>
+                <UserCircle className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>{currentUser.full_name.split(' ')[0]} <span className="hidden sm:inline">({currentUser.role.toUpperCase()})</span></span>
               </button>
 
               <button

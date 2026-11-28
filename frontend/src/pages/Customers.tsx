@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Users, Search, ShieldCheck, CreditCard, Phone,
-  Building, MapPin, AlertCircle, ArrowUpRight
+  Search, Phone, MapPin, ArrowUpRight
 } from 'lucide-react';
 import { Customer } from '../types';
 import { fetchCustomers, fetchCustomerHistory, CustomerHistoryResponse } from '../services/api';
@@ -9,6 +8,7 @@ import { fetchCustomers, fetchCustomerHistory, CustomerHistoryResponse } from '.
 export const Customers: React.FC = () => {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedHistory, setSelectedHistory] = useState<CustomerHistoryResponse | null>(null);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
@@ -24,23 +24,32 @@ export const Customers: React.FC = () => {
         setSelectedHistory(data);
         setHistoryLoading(false);
       })
-      .catch(() => setHistoryLoading(false));
+      .catch(err => {
+        setHistoryLoading(false);
+        setLoadError(err?.message || 'Failed to load customer purchase history');
+      });
   };
 
   useEffect(() => {
     fetchCustomers(searchTerm)
       .then(data => {
         setCustomers(data);
+        setLoadError(null);
         setLoading(false);
       })
       .catch(err => {
-        console.error(err);
+        setLoadError(err?.message || 'Failed to load customer accounts');
         setLoading(false);
       });
   }, [searchTerm]);
 
   return (
     <div className="space-y-6">
+      {loadError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold">
+          {loadError}
+        </div>
+      )}
       {/* Header */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>

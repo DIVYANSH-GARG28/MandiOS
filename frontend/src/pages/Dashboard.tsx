@@ -35,16 +35,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [pilotKpis, setPilotKpis] = useState<PilotKpis | null>(null);
   const [includeDemoKpis, setIncludeDemoKpis] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const t = translations[currentLang];
 
   useEffect(() => {
     fetchDashboardStats()
       .then(data => {
         setStats(data);
+        setLoadError(null);
         setLoading(false);
       })
       .catch(err => {
-        console.error(err);
+        setLoadError(err?.message || 'Failed to load dashboard telemetry');
         setLoading(false);
       });
   }, []);
@@ -71,6 +73,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="space-y-6 pb-16 sm:pb-0">
+      {loadError && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold">
+          {loadError}
+        </div>
+      )}
       {/* Top Banner / Hero Callout */}
       <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-2xl p-6 text-white shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
@@ -310,7 +317,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             onClick={onNavigateToInventory}
             className="w-full mt-4 py-2.5 text-xs font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors flex items-center justify-center space-x-1"
           >
-            <span>View All 100 SKUs in Catalog</span>
+            <span>View Full Product Catalog</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>

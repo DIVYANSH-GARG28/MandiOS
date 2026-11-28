@@ -18,6 +18,7 @@ export const Inventory: React.FC<InventoryProps> = ({
 }) => {
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [whFilter, setWhFilter] = useState<number | undefined>(selectedWarehouse?.id);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [brandFilter, setBrandFilter] = useState<string>('ALL');
@@ -27,29 +28,40 @@ export const Inventory: React.FC<InventoryProps> = ({
   const [damagedDelta, setDamagedDelta] = useState<number>(0);
   const [blockedDelta, setBlockedDelta] = useState<number>(0);
   const [adjustSaving, setAdjustSaving] = useState<boolean>(false);
+  const [adjustError, setAdjustError] = useState<string | null>(null);
 
   const brands = ['ALL', 'Philips', 'Havells', 'Syska', 'Crompton', 'Wipro', 'Orient', 'Polycab', 'Halonix'];
 
   const loadData = useCallback(() => {
-    setLoading(true);
     fetchInventory(whFilter, brandFilter === 'ALL' ? undefined : brandFilter)
       .then(data => {
         setItems(data);
+        setLoadError(null);
         setLoading(false);
       })
       .catch(err => {
-        console.error(err);
+        setLoadError(err?.message || 'Failed to load inventory');
         setLoading(false);
       });
   }, [whFilter, brandFilter]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    fetchInventory(whFilter, brandFilter === 'ALL' ? undefined : brandFilter)
+      .then(data => {
+        setItems(data);
+        setLoadError(null);
+        setLoading(false);
+      })
+      .catch(err => {
+        setLoadError(err?.message || 'Failed to load inventory');
+        setLoading(false);
+      });
+  }, [whFilter, brandFilter]);
 
   const handleSaveAdjustment = async () => {
     if (!adjustingItem) return;
     setAdjustSaving(true);
+    setAdjustError(null);
     try {
       await adjustInventory(
         adjustingItem.product_id,
@@ -63,8 +75,8 @@ export const Inventory: React.FC<InventoryProps> = ({
       setDamagedDelta(0);
       setBlockedDelta(0);
       loadData();
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setAdjustError(err?.message || 'Failed to adjust inventory');
     } finally {
       setAdjustSaving(false);
     }
@@ -77,6 +89,12 @@ export const Inventory: React.FC<InventoryProps> = ({
 
   return (
     <div className="space-y-6 pb-16 sm:pb-0">
+      {(loadError || adjustError) && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold flex items-center justify-between">
+          <span>{loadError || adjustError}</span>
+          <button type="button" onClick={loadData} className="underline ml-3">Retry</button>
+        </div>
+      )}
       {/* Header */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>

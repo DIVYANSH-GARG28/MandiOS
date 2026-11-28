@@ -31,14 +31,15 @@ export const App: React.FC = () => {
   const [currentLang, setCurrentLang] = useState<Language>('hinglish');
   const [isWalkthroughOpen, setIsWalkthroughOpen] = useState<boolean>(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
-  const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(() => !getAuthToken());
 
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [selectedWarehouse, setSelectedWarehouse] = useState<Warehouse | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [sessionExpiredBanner, setSessionExpiredBanner] = useState<boolean>(false);
-  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [contextError, setContextError] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState<boolean>(() => !getAuthToken());
 
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState<number>(0);
   const [pendingTallyCount, setPendingTallyCount] = useState<number>(0);
@@ -65,12 +66,13 @@ export const App: React.FC = () => {
       .then(whs => {
         setWarehouses(whs);
         setSelectedWarehouse(prev => prev || whs[0] || null);
+        setContextError(null);
       })
-      .catch(console.error);
+      .catch(err => setContextError(err?.message || 'Failed to load warehouses'));
 
     fetchDemoUsers()
       .then(uList => setUsers(uList))
-      .catch(console.error);
+      .catch(err => setContextError(err?.message || 'Failed to load user directory'));
 
     refreshBadges(user.role);
   }, [refreshBadges]);
@@ -104,9 +106,6 @@ export const App: React.FC = () => {
           setIsLoginModalOpen(true);
           setAuthChecked(true);
         });
-    } else {
-      setIsLoginModalOpen(true);
-      setAuthChecked(true);
     }
 
     return () => setUnauthorizedHandler(null);
@@ -174,6 +173,12 @@ export const App: React.FC = () => {
           />
 
           <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
+            {contextError && (
+              <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold flex items-center justify-between">
+                <span>{contextError}</span>
+                <button type="button" onClick={() => setContextError(null)} className="underline ml-3">Dismiss</button>
+              </div>
+            )}
             {currentTab === 'dashboard' && (
               <Dashboard
                 currentUser={currentUser}

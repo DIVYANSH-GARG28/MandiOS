@@ -103,7 +103,6 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   const [clarifications, setClarifications] = useState<ClarificationOption[]>([]);
   const [stockValidation, setStockValidation] = useState<StockValidationDetail | null>(null);
   const [creditValidation, setCreditValidation] = useState<CreditValidationDetail | null>(null);
-  const [validationPassed, setValidationPassed] = useState<boolean>(false);
   const [requiresApproval, setRequiresApproval] = useState<boolean>(false);
   const [riskTier, setRiskTier] = useState<string>('LOW_RISK_ROUTINE');
   const [riskReasons, setRiskReasons] = useState<string[]>([]);
@@ -115,7 +114,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   const [whatsAppText, setWhatsAppText] = useState<string>('');
   const [ocrUncertainFields, setOcrUncertainFields] = useState<Array<{ line?: number; text?: string; reason: string; detail?: string }>>([]);
 
-  const [history, setHistory] = useState<Array<{ sender: 'user' | 'system'; text: string; time: string }>>([
+  const [history, setHistory] = useState<Array<{ sender: 'user' | 'system'; text: string; time: string }>>(() => [
     { sender: 'system', text: 'Namaste! Apna order boliye.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
   ]);
 
@@ -151,7 +150,6 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
 
   useEffect(() => {
     if (!draft.customer_id) {
-      setCustomerHistory(null);
       return;
     }
     let active = true;
@@ -186,7 +184,6 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     setClarifications(response.clarifications || []);
     setStockValidation(response.stock_validation || null);
     setCreditValidation(response.credit_validation || null);
-    setValidationPassed(response.validation_passed);
     setRequiresApproval(response.requires_approval);
     setRiskTier(response.risk_tier || (response.requires_approval ? 'HIGH_RISK_EXCEPTION' : 'LOW_RISK_ROUTINE'));
     setRiskReasons(response.risk_reasons || []);
@@ -300,7 +297,6 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
           setClarifications(res.clarifications || []);
           setStockValidation(res.stock_validation || null);
           setCreditValidation(res.credit_validation || null);
-          setValidationPassed(res.validation_passed);
           setRequiresApproval(res.requires_approval);
           setCanConfirm(res.can_confirm);
         }
@@ -550,7 +546,6 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     setClarifications([]);
     setStockValidation(null);
     setCreditValidation(null);
-    setValidationPassed(false);
     setRequiresApproval(false);
     setCanConfirm(false);
     setCompletedOrder(null);

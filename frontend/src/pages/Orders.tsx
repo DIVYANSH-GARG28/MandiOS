@@ -27,14 +27,14 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
   const [incidentMsg, setIncidentMsg] = useState<string | null>(null);
 
   const loadOrders = useCallback(() => {
-    setLoading(true);
     fetchOrders(statusFilter === 'ALL' ? undefined : statusFilter)
       .then(data => {
         setOrders(data);
+        setCancelError(null);
         setLoading(false);
       })
       .catch(err => {
-        console.error(err);
+        setCancelError(err?.message || 'Failed to load orders');
         setLoading(false);
       });
   }, [statusFilter]);
@@ -42,13 +42,24 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
   const loadIncidents = useCallback(() => {
     fetchIncidents()
       .then(rows => setIncidents(rows))
-      .catch(() => {});
+      .catch(err => setIncidentMsg(err?.message || 'Failed to load incidents'));
   }, []);
 
   useEffect(() => {
-    loadOrders();
-    loadIncidents();
-  }, [loadOrders, loadIncidents]);
+    fetchOrders(statusFilter === 'ALL' ? undefined : statusFilter)
+      .then(data => {
+        setOrders(data);
+        setCancelError(null);
+        setLoading(false);
+      })
+      .catch(err => {
+        setCancelError(err?.message || 'Failed to load orders');
+        setLoading(false);
+      });
+    fetchIncidents()
+      .then(rows => setIncidents(rows))
+      .catch(() => {});
+  }, [statusFilter]);
 
   const handleReportIncident = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,9 +139,9 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
         </div>
 
         {/* Filters */}
-        <div className="flex items-center space-x-3 w-full md:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           {/* Status Filter */}
-          <div className="flex items-center space-x-1 bg-slate-100 p-1 rounded-lg text-xs font-bold">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-bold">
             {['ALL', 'CONFIRMED', 'PENDING_APPROVAL', 'SYNCED', 'CANCELLED'].map(s => (
               <button
                 key={s}
@@ -173,8 +184,42 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
         />
       </div>
 
-      {/* Orders Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      {cancelError && !selectedOrder && (
+        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold">
+          {cancelError}
+        </div>
+      )}
+
+      {/* Orders List: Mobile Cards + Desktop Table */}
+      <div className="md:hidden space-y-3">
+        {loading ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-400">Loading orders...</div>
+        ) : filteredOrders.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-400">No matching orders found.</div>
+        ) : (
+          filteredOrders.map(o => (
+            <div key={o.id} className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-black text-slate-900 font-mono">{o.order_number}</span>
+                <span className="font-black text-slate-900">₹{o.total_amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+              </div>
+              <div className="text-slate-700 font-bold">{o.customer_name} &bull; {o.warehouse_name}</div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-100 text-slate-700">{o.status}</span>
+                <button
+                  onClick={() => setSelectedOrder(o)}
+                  className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-lg text-xs"
+                >
+                  View
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Desktop Orders Table */}
+      <div className="hidden md:block bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase font-bold text-[11px]">

@@ -1,6 +1,6 @@
 import React from 'react';
-import { X, Mic, CheckCircle2, ShieldCheck, HelpCircle, ArrowRight } from 'lucide-react';
-import { Language, translations } from '../services/i18n';
+import { X, HelpCircle } from 'lucide-react';
+import { Language } from '../services/i18n';
 
 interface WalkthroughModalProps {
   isOpen: boolean;
@@ -11,7 +11,6 @@ interface WalkthroughModalProps {
 export const WalkthroughModal: React.FC<WalkthroughModalProps> = ({
   isOpen,
   onClose,
-  currentLang
 }) => {
   if (!isOpen) return null;
 

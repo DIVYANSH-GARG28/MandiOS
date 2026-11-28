@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  ShieldAlert, ShieldCheck, CheckCircle2, XCircle, Clock,
-  AlertTriangle, KeyRound, Lock, ArrowRight, RefreshCw
+  ShieldAlert, CheckCircle2,
+  AlertTriangle, KeyRound
 } from 'lucide-react';
 import { ApprovalRequest, User } from '../types';
 import { fetchApprovals, actionApproval } from '../services/api';
@@ -18,21 +18,28 @@ export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCoun
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const loadData = () => {
-    setLoading(true);
+  const loadData = useCallback(() => {
     fetchApprovals()
       .then(data => {
         setApprovals(data);
         setLoading(false);
       })
       .catch(err => {
-        console.error(err);
+        setActionError(err?.message || 'Failed to load approval requests');
         setLoading(false);
       });
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
+    fetchApprovals()
+      .then(data => {
+        setApprovals(data);
+        setLoading(false);
+      })
+      .catch(err => {
+        setActionError(err?.message || 'Failed to load approval requests');
+        setLoading(false);
+      });
   }, []);
 
   const handleAction = async (approvalId: number, action: 'APPROVE' | 'REJECT') => {

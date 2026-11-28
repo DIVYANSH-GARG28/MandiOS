@@ -39,7 +39,7 @@ export function getNavItems(
     { id: 'voice', label: t.naya_order, sub: t.naya_order_sub, icon: Mic, highlight: true },
     { id: 'orders', label: t.mere_orders, sub: t.mere_orders_sub, icon: ShoppingCart },
     { id: 'inventory', label: 'Inventory', sub: t.stock_dekho_sub, icon: Boxes },
-    { id: 'customers', label: 'Customers', sub: '20 Dealers & Credit Limits', icon: Users },
+    { id: 'customers', label: 'Customers', sub: 'Verified Dealers & Credit Limits', icon: Users },
     ...(isOwner
       ? [{ id: 'approvals' as ScreenId, label: 'Approvals', sub: 'Credit Exception Requests', icon: ShieldCheck, badge: pendingApprovalsCount }]
       : []),
