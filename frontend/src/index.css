@@ -11,13 +11,17 @@ body {
   padding: 0;
   min-height: 100vh;
   background-color: #F8FAFC;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Subtle clean B2B SaaS dot-grid canvas */
+/* Subtle clean B2B SaaS dot-grid canvas with soft top wash */
 .bg-mandi-canvas {
   background-color: #F8FAFC;
-  background-image: radial-gradient(#CBD5E1 0.85px, transparent 0.85px);
-  background-size: 24px 24px;
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(37, 99, 235, 0.06), transparent),
+    radial-gradient(#CBD5E1 0.85px, transparent 0.85px);
+  background-size: 100% 100%, 24px 24px;
 }
 
 /* Custom scrollbars */

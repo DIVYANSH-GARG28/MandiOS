@@ -78,32 +78,32 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {loadError}
         </div>
       )}
-      {/* Top Banner / Hero Callout */}
-      <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-2xl p-6 text-white shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      {/* Top Banner / Sleek Light SaaS Hero Callout */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center space-x-2 text-blue-100 text-xs font-bold uppercase tracking-wider mb-1">
+          <div className="inline-flex items-center space-x-2 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200/80 text-blue-700 text-[11px] font-bold uppercase tracking-wider mb-2">
             <span>Namaste, {currentUser.full_name.split(' ')[0]} ji</span>
             <span>•</span>
             <span>{selectedWarehouse?.name || 'Bawana Industrial Godown'}</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black tracking-tight">MandiFlow OS Terminal</h1>
-          <p className="text-blue-100 text-sm mt-1 max-w-xl">
+          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">MandiFlow OS Terminal</h1>
+          <p className="text-slate-500 text-sm mt-1 max-w-xl">
             Voice-first wholesale execution with atomic stock reservation, credit limit controls, and simulated Tally Prime sync.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             onClick={onOpenHelp}
-            className="flex items-center space-x-1.5 bg-white/15 hover:bg-white/25 text-white px-4 py-3 rounded-xl font-bold text-xs transition-all min-h-[48px]"
+            className="flex items-center space-x-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-4 py-3 rounded-xl font-bold text-xs transition-all min-h-[48px]"
           >
-            <HelpCircle className="w-4 h-4" />
+            <HelpCircle className="w-4 h-4 text-blue-600" />
             <span>{t.help}</span>
           </button>
           <button
             onClick={onNavigateToVoice}
-            className="flex items-center space-x-2 bg-white text-blue-700 px-5 py-3 rounded-xl font-bold hover:bg-blue-50 transition-all shadow-md hover:scale-[1.02] active:scale-[0.98] min-h-[48px]"
+            className="flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-3 rounded-xl font-bold transition-all shadow-sm shadow-blue-600/20 hover:-translate-y-0.5 active:scale-[0.98] min-h-[48px]"
           >
-            <Mic className="w-5 h-5 text-blue-600 animate-pulse" />
+            <Mic className="w-5 h-5 text-white" />
             <span>{t.naya_order}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
@@ -111,10 +111,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </div>
 
       {/* Operator Quick Touch Actions */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
         <button
           onClick={onNavigateToVoice}
-          className="bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-xl p-4 text-left flex items-center justify-between transition-all shadow-sm min-h-[64px]"
+          className="bg-white hover:bg-blue-50/60 border border-slate-200 hover:border-blue-300 rounded-2xl p-4 text-left flex items-center justify-between transition-all duration-200 shadow-sm hover:-translate-y-0.5 hover:shadow-md min-h-[68px]"
         >
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
