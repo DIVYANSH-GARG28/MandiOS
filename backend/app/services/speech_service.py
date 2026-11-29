@@ -1,22 +1,23 @@
 import array
 import os
+import re
 import tempfile
 import time
 import wave
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
 
 ALLOWED_AUDIO_EXTENSIONS = {".wav", ".webm", ".ogg", ".mp3", ".m4a", ".mp4", ".aac"}
 DOMAIN_INITIAL_PROMPT = (
     "MandiFlow OS Delhi NCR electrical wholesale orders: "
-    "Sharma Traders, Sharma Electricals, Gupta Light House, "
-    "Philips 18W Cool White Warm White LED Panel, Havells 36W Batten, Syska, Crompton, "
-    "Bawana godown, Bhagirath Palace hub, Noida depot, carton, pieces, nag, udhaar."
+    "Sharma Traders, Sharma Electricals, Gupta Light House, Ramesh Electricals, "
+    "Philips 18W Cool White Warm White LED Panel, Havells 36W Batten, Syska 12W, Crompton 20W, Wipro 15W, Polycab, "
+    "Bawana godown, Bhagirath Palace hub, Noida depot, carton, pieces, nag, pachaas, pandrah, sawa sau, dhai, 50, 15, 40, 75, 120."
 )
 
 
@@ -30,6 +31,63 @@ class SpeechTranscriptionResult(BaseModel):
     provider: str
     no_speech: bool = False
     retention_deleted: bool = True
+    avg_logprob: Optional[float] = None
+    detected_numbers: List[str] = Field(default_factory=list)
+    requires_numeric_confirmation: bool = False
+    uncertainty_reasons: List[str] = Field(default_factory=list)
+
+
+def evaluate_speech_numeric_safety(
+    transcript: str,
+    *,
+    confidence: float,
+    avg_logprob: Optional[float] = None,
+    language: str = "hi",
+) -> Tuple[List[str], bool, List[str]]:
+    """Inspect ASR transcript and acoustic confidence for ambiguous/hallucinated quantities."""
+    txt = (transcript or "").strip()
+    if not txt:
+        return [], False, []
+
+    low = txt.lower()
+    stripped = re.sub(r"\bso-\d{4}-\d+\b", " ", low)
+    stripped = re.sub(r"\b\d+\s*(?:watt|watts|w|wat|vat|k|mm|ft|feet|inch|mtr|meter)\b", " ", stripped)
+    stripped = re.sub(r"\b(?:sector|sec|line|item)\s*\d+\b", " ", stripped)
+
+    detected_numbers = re.findall(r"\b\d+(?:\.\d+)?\b", stripped)
+    reasons: List[str] = []
+
+    if confidence > 0.0 and confidence < 70.0:
+        reasons.append(f"Low speech language confidence ({confidence:.1f}%).")
+    if avg_logprob is not None and avg_logprob < -0.75:
+        reasons.append(f"Low acoustic segment confidence (logprob {avg_logprob:.2f}).")
+    if language and language.split("-")[0].lower() not in ("hi", "en"):
+        reasons.append(f"Detected non-Hindi/English script language '{language}'; verify transcript.")
+
+    # Catch ASR merges like "A50", "K5", or "10Kt" where words & digits fused
+    merged_prefix = re.findall(r"\b([a-z]{1,2}\d+)\b", stripped)
+    suspicious_prefix = [tok for tok in merged_prefix if not re.match(r"^[tw][58]$", tok)]
+    merged_suffix = re.findall(
+        r"\b(\d+(?!(?:w|watt|watts|k|mm|ft|pcs|pc|st|nd|rd|th)\b)[a-z]{1,3})\b",
+        stripped,
+    )
+    suspicious_merges = suspicious_prefix + merged_suffix
+    if suspicious_merges:
+        reasons.append(f"Ambiguous alphanumeric token(s) {', '.join(suspicious_merges)}; confirm heard quantity.")
+
+    # Catch conflicting numbers inside the same comma/clause segment when "nahi" is omitted (e.g. "50, 15")
+    for raw_clause in re.split(r"\b(?:aur|plus|tatha|&)\b|[\n;]", stripped):
+        clause_nums = re.findall(r"\b\d+(?:\.\d+)?\b", raw_clause)
+        if len(set(clause_nums)) >= 2 and "nahi" not in raw_clause:
+            reasons.append(f"Multiple distinct numbers ({', '.join(clause_nums)}) in one item; confirm exact quantity.")
+            break
+
+    # Flag implausibly large single-line wholesale PCS/carton spikes (e.g. "50" misheard as "450")
+    large_nums = [n for n in detected_numbers if float(n) >= 400]
+    if large_nums:
+        reasons.append(f"High numeric quantity detected ({', '.join(large_nums)}); confirm before executing.")
+
+    return detected_numbers, len(reasons) > 0, reasons
 
 
 def analyze_wav_energy_vad(file_path: Path, rms_threshold: float = 220.0) -> Tuple[float, int, float]:
@@ -180,25 +238,43 @@ class FasterWhisperSpeechProvider(SpeechProvider):
             language=lang_arg,
             vad_filter=True,
             initial_prompt=DOMAIN_INITIAL_PROMPT,
-            beam_size=1,
+            beam_size=3,
+            temperature=0.0,
+            condition_on_previous_text=False,
+            no_repeat_ngram_size=3,
+            repetition_penalty=1.15,
         )
-        texts = [seg.text.strip() for seg in segments if seg.text and seg.text.strip()]
+        seg_list = list(segments)
+        texts = [seg.text.strip() for seg in seg_list if seg.text and seg.text.strip()]
         transcript = " ".join(texts).strip()
+        logprobs = [float(seg.avg_logprob) for seg in seg_list if getattr(seg, "avg_logprob", None) is not None]
+        mean_logprob = round(sum(logprobs) / len(logprobs), 3) if logprobs else None
         latency_ms = int((time.perf_counter() - t0) * 1000)
         detected_lang = getattr(info, "language", None) or (lang_arg or "hi")
         lang_prob = float(getattr(info, "language_probability", 0.0) or 0.0)
         info_dur_ms = int(float(getattr(info, "duration", 0.0) or 0.0) * 1000)
+        conf_pct = round(lang_prob * 100.0, 2) if transcript else 0.0
+        det_nums, needs_confirm, reasons = evaluate_speech_numeric_safety(
+            transcript,
+            confidence=conf_pct,
+            avg_logprob=mean_logprob,
+            language=detected_lang,
+        )
 
         return SpeechTranscriptionResult(
             transcript=transcript,
             language=detected_lang,
-            confidence=round(lang_prob * 100.0, 2) if transcript else 0.0,
+            confidence=conf_pct,
             vad_speech_ratio=speech_ratio,
             duration_ms=duration_ms or info_dur_ms,
             engine_latency_ms=latency_ms,
             provider=f"faster-whisper-{self.model_size}",
             no_speech=(len(transcript) == 0),
             retention_deleted=True,
+            avg_logprob=mean_logprob,
+            detected_numbers=det_nums,
+            requires_numeric_confirmation=needs_confirm,
+            uncertainty_reasons=reasons,
         )
 
 
@@ -238,6 +314,16 @@ def transcribe_uploaded_audio(
         temp_file_path = Path(tmpdir) / f"upload{ext}"
         temp_file_path.write_bytes(content)
         result = engine_provider.transcribe_file(temp_file_path, language_hint=language_hint)
+        if not result.no_speech and result.transcript.strip() and not result.uncertainty_reasons:
+            det_nums, needs_confirm, reasons = evaluate_speech_numeric_safety(
+                result.transcript,
+                confidence=result.confidence,
+                avg_logprob=result.avg_logprob,
+                language=result.language,
+            )
+            result.detected_numbers = det_nums
+            result.requires_numeric_confirmation = needs_confirm
+            result.uncertainty_reasons = reasons
         if settings.AUDIO_RETENTION_SECONDS == 0 and temp_file_path.exists():
             temp_file_path.unlink()
             result.retention_deleted = True

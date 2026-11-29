@@ -113,6 +113,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   const [showWhatsAppPaste, setShowWhatsAppPaste] = useState<boolean>(false);
   const [whatsAppText, setWhatsAppText] = useState<string>('');
   const [ocrUncertainFields, setOcrUncertainFields] = useState<Array<{ line?: number; text?: string; reason: string; detail?: string }>>([]);
+  const [speechNumericWarnings, setSpeechNumericWarnings] = useState<string[]>([]);
 
   const [history, setHistory] = useState<Array<{ sender: 'user' | 'system'; text: string; time: string }>>(() => [
     { sender: 'system', text: 'Namaste! Apna order boliye.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
@@ -365,11 +366,19 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
         try {
           const stt = await transcribeAudioBlob(blob, 'mic-note.webm');
           if (stt.no_speech || !stt.transcript.trim()) {
+            setSpeechNumericWarnings([]);
             setVoiceStep('FAILED');
             setSpeechFeedback('Awaaz clear nahi aayi (no speech detected).');
             return;
           }
           setEditableTranscript(stt.transcript);
+          if (stt.requires_numeric_confirmation && stt.uncertainty_reasons?.length) {
+            setSpeechNumericWarnings(stt.uncertainty_reasons);
+            setVoiceStep('CLARIFICATION');
+            setSpeechFeedback('Speech mein number/quantity verify karein aur Apply dabayein.');
+            return;
+          }
+          setSpeechNumericWarnings([]);
           handleExecuteInstruction(stt.transcript);
         } catch (err: any) {
           setVoiceStep('FAILED');
@@ -392,11 +401,19 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     try {
       const stt = await transcribeAudioBlob(file, file.name);
       if (stt.no_speech || !stt.transcript.trim()) {
+        setSpeechNumericWarnings([]);
         setVoiceStep('FAILED');
         setSpeechFeedback('Audio mein clear speech nahi mili.');
         return;
       }
       setEditableTranscript(stt.transcript);
+      if (stt.requires_numeric_confirmation && stt.uncertainty_reasons?.length) {
+        setSpeechNumericWarnings(stt.uncertainty_reasons);
+        setVoiceStep('CLARIFICATION');
+        setSpeechFeedback('Speech mein number/quantity verify karein aur Apply dabayein.');
+        return;
+      }
+      setSpeechNumericWarnings([]);
       await handleExecuteInstruction(stt.transcript);
     } catch (err: any) {
       setVoiceStep('FAILED');
@@ -757,6 +774,29 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                     className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold"
                   >
                     Extract WhatsApp Draft
+                  </button>
+                </div>
+              </div>
+            )}
+            {speechNumericWarnings.length > 0 && (
+              <div className="mt-3 w-full p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-[11px] text-amber-900 text-left space-y-1.5">
+                <div className="font-bold">Verify Heard Quantities Before Processing:</div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {speechNumericWarnings.map((reason, idx) => (
+                    <li key={idx}>{reason}</li>
+                  ))}
+                </ul>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const txt = editableTranscript.trim();
+                      setSpeechNumericWarnings([]);
+                      if (txt) handleExecuteInstruction(txt);
+                    }}
+                    className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-bold"
+                  >
+                    Confirm &amp; Execute Transcript
                   </button>
                 </div>
               </div>

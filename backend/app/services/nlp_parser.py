@@ -176,6 +176,14 @@ PHONETIC_REPLACEMENTS = {
     "kardo": "kar do",
     "doosre": "dusre",
     "doosri": "dusri",
+    "kartons": "carton",
+    "karton": "carton",
+    "kartan": "carton",
+    "tannel": "panel",
+    "vikro": "wipro",
+    "chalice": "chalis",
+    "sava": "sawa",
+    "pachhatar": "75",
 }
 
 
@@ -185,6 +193,8 @@ def normalize_text(text: str) -> str:
     for dev, lat in sorted(DEVANAGARI_WORD_MAP.items(), key=lambda kv: -len(kv[0])):
         if dev in t:
             t = t.replace(dev, f" {lat} ")
+    # Separate attached digits before multi-letter words (e.g. "120Syska", "10Kartons") while preserving "18W", "SO-2026-00001", ordinals
+    t = re.sub(r"\b(\d+)(?!(?:st|nd|rd|th)\b)([a-z]{3,})\b", r"\1 \2", t)
     # Preserve decimal points in numbers like 2.5; strip punctuation elsewhere
     t = re.sub(r"(?<!\d)\.(?!\d)|(?<=\d)\.(?!\d)|(?<!\d)\.(?=\d)", " ", t)
     t = re.sub(r"[!?।]", " ", t)

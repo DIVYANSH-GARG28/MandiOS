@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     DEFAULT_SPEECH_LANG: str = "hi-IN"
     FALLBACK_SPEECH_LANG: str = "en-IN"
     STT_PROVIDER: str = "faster_whisper"
-    WHISPER_MODEL_SIZE: str = "tiny"
+    WHISPER_MODEL_SIZE: str = "base"
     WHISPER_CACHE_DIR: str = "~/.cache/mandiflow/whisper"
     AUDIO_RETENTION_SECONDS: int = 0
     MAX_AUDIO_UPLOAD_BYTES: int = 15 * 1024 * 1024  # 15 MB

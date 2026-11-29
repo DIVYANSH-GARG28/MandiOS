@@ -200,6 +200,10 @@ export interface TranscribeAudioResponse {
   provider: string;
   no_speech: boolean;
   retention_deleted: boolean;
+  avg_logprob?: number | null;
+  detected_numbers?: string[];
+  requires_numeric_confirmation?: boolean;
+  uncertainty_reasons?: string[];
 }
 
 export async function transcribeAudioBlob(file: Blob, filename: string = 'recording.wav', language: string = 'auto'): Promise<TranscribeAudioResponse> {
