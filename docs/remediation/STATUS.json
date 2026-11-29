@@ -12,7 +12,7 @@
     "MR-05": {"status": "PUSHED", "commit": "83f7367e6fc9ed39ab01183a1727888dbfaac7b5", "tests": "102 pytest (x2) + build + oxlint + 3 vitest"},
     "MR-06": {"status": "PUSHED", "commit": "75f40037ab149090d524b9c2869172eeca97adcb", "tests": "105 pytest (x2) + build + oxlint + 3 vitest"},
     "MR-07": {"status": "PUSHED", "commit": "7a00a1c7b35ab5fe89c4302b78c21ae8332833e0", "tests": "108 pytest (x2) + build + oxlint + 3 vitest"},
-    "MR-08": {"status": "PUSHED", "commit": "pending_sha", "tests": "108 pytest (x2) + build + oxlint + 3 vitest + 2 playwright e2e"},
-    "MR-09": {"status": "IN_PROGRESS", "commit": null}
+    "MR-08": {"status": "PUSHED", "commit": "2211489d52440ced7814a12d116b2433b189b227", "tests": "108 pytest (x2) + build + oxlint + 3 vitest + 2 playwright e2e"},
+    "MR-09": {"status": "PUSHED", "commit": "pending_sha", "tests": "clean remote checkout verify + full W01-W25 & SEC-33..SEC-36 re-audit"}
   }
 }

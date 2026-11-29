@@ -405,7 +405,7 @@ Configure environment variables via `.env` (gitignored) or container secrets. Fu
 | `DATABASE_URL` | Optional (default `sqlite:///./mandiflow.db`) | SQLite file path or PostgreSQL URI (`postgresql://...`) |
 | `TALLY_SIMULATION_MODE` | Optional (default `true`) | Simulates Tally sync with `SIM-*` voucher IDs instead of calling local HTTP XML server |
 | `TALLY_ENDPOINT` | When `TALLY_SIMULATION_MODE=false` | Local/LAN Tally HTTP endpoint (e.g. `http://localhost:9000`, validated against `TALLY_ALLOWLIST_HOSTS`) |
-| `WHISPER_MODEL_SIZE` | Optional (default `tiny`) | Local `faster-whisper` model tier cached under `WHISPER_CACHE_DIR` |
+| `WHISPER_MODEL_SIZE` | Optional (default `base`) | Local `faster-whisper` model tier cached under `WHISPER_CACHE_DIR` (`tiny`/`base`/`small`) |
 | `SEMANTIC_MODEL_ENABLED` | Optional (default `true`) | Enables quantized ONNX multilingual embeddings with offline trigram fallback |
 | `WHATSAPP_WEBHOOK_ENABLED` | Optional (default `false`) | Enables live Meta WhatsApp webhook endpoints when `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN` are set |
 | `VITE_API_BASE_URL` | Only for split frontend hosting | Optional frontend build prefix if hosting React separately from FastAPI |
@@ -418,12 +418,12 @@ All endpoints are mounted under `/api/v1` (interactive OpenAPI schema at `/docs`
 
 | Domain | Key Endpoints | Auth / Role | Behavior |
 |---|---|---|---|
-| **Auth** | `POST /auth/login`, `POST /auth/logout`, `GET /auth/verify` | Public login / Bearer | Argon2id PIN verification, login throttling, durable token revocation |
-| **Voice & Drafts** | `POST /voice/transcribe`, `POST /voice/process`, `POST /voice/apply-clarification`, `POST /voice/drafts/{id}/confirm` | `operator`, `owner` | VAD + Whisper STT (immediate file deletion), multi-item draft versioning, explicit order confirmation |
-| **Multi-Channel Intake** | `POST /intake/whatsapp-text`, `POST /intake/voice-note`, `POST /intake/slip-ocr`, `POST /intake/whatsapp/send-approval/{id}`, `POST /intake/whatsapp/execute-action` | `operator`, `owner` (`execute-action`: `owner` + PIN) | Channel ingestion, OCR `< 0.78` flags, Meta webhook (returns `503` when disabled), single-use signed action tokens |
-| **Orders & Approvals** | `POST /orders`, `POST /orders/{id}/cancel`, `GET /approvals`, `POST /approvals/action` | `operator`, `owner` (`approvals/action`: `owner` + PIN) | Server-calculated `Decimal` totals, duplicate line aggregation, atomic reservation/release, snapshot-checked approval |
-| **Catalog, Learning & Inventory** | `GET /inventory`, `POST /inventory/adjust`, `GET/POST /learning/aliases`, `POST /learning/aliases/{id}/revoke`, `POST /onboarding/import/{entity}` | Authenticated / `owner` for imports & revocation | Formula stock view, verified alias learning with conflict detection, CSV `preview` & `upsert` |
-| **Tally & Telemetry** | `GET /tally/queue`, `POST /tally/sync`, `POST /tally/reconcile-unknown`, `GET /telemetry/kpis`, `GET /telemetry/export`, `GET/POST/PATCH /telemetry/incidents` | `owner`, `accountant` (`incidents` create: all staff) | SSRF-guarded XML sync/reconciliation, live vs demo KPIs, anonymized CSV export |
+| **Auth** | `GET /auth/users`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/verify` | Auth required in prod / Public login | Argon2id PIN verification, login throttling, durable token revocation, tenant-scoped staff directory |
+| **Voice & Drafts** | `POST /voice/transcribe`, `POST /voice/process`, `POST /voice/apply-clarification`, `POST /voice/drafts/{id}/confirm` | `operator`, `owner` | VAD + Whisper `base` STT (`AnyIO` bounded worker + numeric safety warnings), multi-item Hinglish draft repair, explicit confirmation |
+| **Multi-Channel Intake** | `POST /intake/whatsapp-text`, `POST /intake/voice-note`, `POST /intake/slip-ocr`, `POST /intake/whatsapp/send-approval/{id}`, `POST /intake/whatsapp/execute-action` | `operator`, `owner` (`execute-action`: `owner` + PIN) | Non-blocking AI intake, token-normalized RapidOCR + uncertainty propagation, Meta webhook (`503` when disabled), signed tokens |
+| **Orders & Approvals** | `POST /orders`, `POST /orders/{id}/cancel`, `GET /approvals`, `POST /approvals/action` | `operator`, `owner` (`approvals/action`: `owner` + PIN) | Server-calculated `Decimal` totals, duplicate line aggregation, uniform 404 cross-tenant denial, snapshot-checked approval |
+| **Catalog, Learning & Inventory** | `GET /inventory`, `POST /inventory/adjust`, `GET/POST /learning/aliases`, `POST /learning/aliases/{id}/revoke`, `POST /onboarding/import/{entity}` | Authenticated / `owner` for adjust, imports & revocation | DB `CHECK`-guarded formula stock (`>= 0`, `damaged+blocked <= on_hand`), atomic rollback CSV imports (`atomic=true` default), verified alias learning |
+| **Tally & Telemetry** | `GET /tally/queue`, `POST /tally/sync`, `POST /tally/retry-due`, `POST /tally/reconcile-unknown`, `GET /telemetry/kpis`, `GET /telemetry/export`, `GET/POST/PATCH /telemetry/incidents` | `owner`, `accountant` (`incidents` create: all staff) | Unique order-to-queue constraint, SSRF-guarded XML sync, bounded background retry scheduler, live vs demo KPIs, anonymized CSV export |
 
 ---
 
@@ -438,11 +438,11 @@ python3 scripts/verify_phase.py --phase VERIFY --e2e
 
 | Check | Command | Latest Verified Result | Notes / Scope |
 |---|---|---|---|
-| **Backend Pytest (Isolated, Run 1 & 2)** | `cd backend && .venv/bin/pytest -v` | **56 / 56 passed** | Security/RBAC, multi-tenant isolation, concurrency oversell prevention, Hinglish NLP, semantic matcher, VAD audio guard, RapidOCR slip flags, policy engine, mock HTTP Tally server, learning conflicts, KPI math, backup/restore CLI |
+| **Backend Pytest (Isolated, Run 1 & 2)** | `cd backend && .venv/bin/pytest -v` | **108 / 108 passed** | Security/RBAC, multi-tenant 404 isolation, inventory CHECK constraints & atomic CSV imports, Hinglish multi-turn repair, Whisper `base` numeric safety flags, RapidOCR merge splits, Tally unique order & background retries, bounded AI concurrency, backup/restore CLI |
 | **Frontend Typecheck & Build** | `cd frontend && npm run build` | **Passed** | `tsc -b && vite build` with manual vendor chunks (`react-vendor`, `charts`, `icons`) |
-| **Frontend Static Lint** | `cd frontend && npm run lint` | **Passed (0 warnings, 0 errors)** | `oxlint` across 25 source files with 116 rules |
+| **Frontend Static Lint** | `cd frontend && npm run lint` | **Passed (0 warnings, 0 errors)** | `oxlint` across 27 source files with 116 rules |
 | **Frontend Component Tests** | `cd frontend && npm test -- --run` | **3 / 3 passed** | Vitest + React Testing Library verifying PIN login, role switching, speech-only commit block, multi-item draft edits, and mic/TTS lock |
-| **Live Browser E2E** | `cd frontend && npm run test:e2e` | **1 / 1 passed** | Headless Chromium Playwright flow against live FastAPI + Vite across `1280x800` & `390x844` |
+| **Live Browser E2E** | `cd frontend && npm run test:e2e` | **2 / 2 passed** | Headless Chromium Playwright suite verifying 8-screen Operator/Owner journey, `1440x900` chart alignment, multi-turn Hinglish repair, atomic CSV rejection, Tally retries, `768x1024` & `390x844` responsiveness |
 | **PostgreSQL Schema & Seed** | `alembic upgrade head` + `seed_database()` | **Passed (10 migrations)** | Verified directly against PostgreSQL 17 with `psycopg[binary] 3.3.9` |
 
 **Unverified / External Limitations**:
