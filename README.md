@@ -475,6 +475,6 @@ All 14 engineering phases (`MF-01` through `MF-14`, tracked in [STATUS.json](doc
 
 ## Contributors, Acknowledgements, and License
 
-- **Git Contributors**: `professional12022007`, `Divyansh_Garg` (recorded via repository Git history).
+- **Maintainer & Contributors**: `Divyanshgupta2580`, `Divyansh_Garg`.
 - **Key Open-Source Libraries**: FastAPI, SQLAlchemy, Alembic, Pydantic, RapidFuzz, Faster-Whisper, RapidOCR (`onnxruntime`), Argon2-cffi, React, Vite, Tailwind CSS, Recharts, Lucide Icons, Vitest, and Playwright.
 - **License**: No `LICENSE` file is currently present in the repository root. Contact the repository owners regarding licensing terms before external redistribution.
