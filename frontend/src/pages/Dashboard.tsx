@@ -78,15 +78,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {loadError}
         </div>
       )}
-      {/* Top Banner / Sleek Light SaaS Hero Callout */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      {/* Top Banner / Apple-Grade Calm SaaS Hero Callout */}
+      <div className="apple-card rounded-2xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center space-x-2 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200/80 text-blue-700 text-[11px] font-bold uppercase tracking-wider mb-2">
+          <div className="inline-flex items-center space-x-2 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-[11px] font-semibold tracking-wide mb-2">
             <span>Namaste, {currentUser.full_name.split(' ')[0]} ji</span>
             <span>•</span>
             <span>{selectedWarehouse?.name || 'Bawana Industrial Godown'}</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">MandiFlow OS Terminal</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-[-0.02em]">MandiFlow OS Terminal</h1>
           <p className="text-slate-500 text-sm mt-1 max-w-xl">
             Voice-first wholesale execution with atomic stock reservation, credit limit controls, and simulated Tally Prime sync.
           </p>
@@ -94,16 +94,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             onClick={onOpenHelp}
-            className="flex items-center space-x-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 px-4 py-3 rounded-xl font-bold text-xs transition-all min-h-[48px]"
+            className="flex items-center space-x-1.5 bg-[#F4F6F9] hover:bg-slate-200/70 text-slate-700 px-4 py-3 rounded-xl font-semibold text-xs transition-all min-h-[48px]"
           >
             <HelpCircle className="w-4 h-4 text-blue-600" />
             <span>{t.help}</span>
           </button>
           <button
             onClick={onNavigateToVoice}
-            className="flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-3 rounded-xl font-bold transition-all shadow-sm shadow-blue-600/20 hover:-translate-y-0.5 active:scale-[0.98] min-h-[48px]"
+            className="flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-3 rounded-xl font-semibold transition-all shadow-sm shadow-blue-600/20 active:scale-[0.98] min-h-[48px]"
           >
-            <Mic className="w-5 h-5 text-white" />
+            <Mic className="w-4 h-4 text-white" />
             <span>{t.naya_order}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
@@ -111,10 +111,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </div>
 
       {/* Operator Quick Touch Actions */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <button
           onClick={onNavigateToVoice}
-          className="bg-white hover:bg-blue-50/60 border border-slate-200 hover:border-blue-300 rounded-2xl p-4 text-left flex items-center justify-between transition-all duration-200 shadow-sm hover:-translate-y-0.5 hover:shadow-md min-h-[68px]"
+          className="apple-card hover:border-blue-300 rounded-2xl p-4 text-left flex items-center justify-between transition-all duration-200 hover:-translate-y-0.5 min-h-[68px]"
         >
           <div className="flex items-center space-x-3">
             <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
