@@ -215,6 +215,7 @@ export const App: React.FC = () => {
 
             {currentTab === 'inventory' && (
               <Inventory
+                currentUser={currentUser}
                 warehouses={warehouses}
                 selectedWarehouse={selectedWarehouse}
                 onStartOrderForProduct={handleStartOrderForProduct}

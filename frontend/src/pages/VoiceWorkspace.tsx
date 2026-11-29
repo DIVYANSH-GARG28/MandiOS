@@ -660,7 +660,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
       {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column */}
-        <div className="lg:col-span-7 space-y-6">
+        <div className="lg:col-span-7 min-w-0 space-y-6">
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col items-center text-center relative overflow-hidden">
             {isListening && (
               <div className="flex items-center space-x-1.5 mb-3 h-8">
@@ -891,10 +891,10 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                 <button
                   key={idx}
                   onClick={() => handleExecuteInstruction(preset.text)}
-                  className="text-left text-xs bg-slate-50 hover:bg-blue-50 hover:border-blue-200 border border-slate-200 rounded-lg p-2 transition-all flex items-center space-x-2 group"
+                  className="max-w-full text-left text-xs bg-slate-50 hover:bg-blue-50 hover:border-blue-200 border border-slate-200 rounded-lg p-2 transition-all flex items-center gap-2 group"
                 >
-                  <span className="font-bold text-slate-800 group-hover:text-blue-700">{preset.title}:</span>
-                  <span className="text-slate-500 font-mono text-[11px] truncate max-w-[200px]">{preset.text}</span>
+                  <span className="font-bold text-slate-800 group-hover:text-blue-700 shrink-0">{preset.title}:</span>
+                  <span className="text-slate-500 font-mono text-[11px] truncate min-w-0 flex-1 sm:flex-initial sm:max-w-[200px]">{preset.text}</span>
                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 shrink-0">
                     {preset.tag}
                   </span>
@@ -957,7 +957,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
         </div>
 
         {/* Right Column: Order Draft Preview & Validations */}
-        <div className="lg:col-span-5 space-y-6">
+        <div className="lg:col-span-5 min-w-0 space-y-6">
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>

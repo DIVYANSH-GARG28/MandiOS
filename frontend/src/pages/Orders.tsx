@@ -112,8 +112,8 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
       const logs = await fetchAuditLogs(50);
       setAuditLogs(logs);
       setShowAuditModal(true);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setCancelError(err?.message || 'Failed to load audit logs');
     }
   };
 
@@ -155,13 +155,15 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
             ))}
           </div>
 
-          <button
-            onClick={handleOpenAudit}
-            className="px-3 py-2 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center space-x-1 transition-colors"
-          >
-            <History className="w-3.5 h-3.5 text-blue-600" />
-            <span>Audit History</span>
-          </button>
+          {(currentUser.role === 'owner' || currentUser.role === 'accountant') && (
+            <button
+              onClick={handleOpenAudit}
+              className="px-3 py-2 border border-slate-200 rounded-lg hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center space-x-1 transition-colors"
+            >
+              <History className="w-3.5 h-3.5 text-blue-600" />
+              <span>Audit History</span>
+            </button>
+          )}
 
           <button
             onClick={loadOrders}

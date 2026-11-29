@@ -39,7 +39,11 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
     headers.set('Authorization', `Bearer ${token}`);
   }
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
-  if (res.status === 401 && !path.startsWith('/auth/login')) {
+  if (
+    res.status === 401 &&
+    !path.startsWith('/auth/login') &&
+    !path.startsWith('/approvals/action')
+  ) {
     setAuthToken(null);
     unauthorizedHandler?.();
   }

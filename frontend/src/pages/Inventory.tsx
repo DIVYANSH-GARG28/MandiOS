@@ -2,20 +2,23 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Search, SlidersHorizontal, ShoppingCart, ArrowRight, X
 } from 'lucide-react';
-import { InventoryItem, Warehouse } from '../types';
+import { InventoryItem, User, Warehouse } from '../types';
 import { fetchInventory, adjustInventory } from '../services/api';
 
 interface InventoryProps {
+  currentUser: User;
   warehouses: Warehouse[];
   selectedWarehouse: Warehouse | null;
   onStartOrderForProduct: (sku: string, brand: string, model: string) => void;
 }
 
 export const Inventory: React.FC<InventoryProps> = ({
+  currentUser,
   warehouses,
   selectedWarehouse,
   onStartOrderForProduct,
 }) => {
+  const isOwner = currentUser.role === 'owner';
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -294,13 +297,15 @@ export const Inventory: React.FC<InventoryProps> = ({
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-                      <button
-                        onClick={() => setAdjustingItem(it)}
-                        className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg text-xs inline-flex items-center space-x-1"
-                      >
-                        <SlidersHorizontal className="w-3 h-3" />
-                        <span>Adjust</span>
-                      </button>
+                      {isOwner && (
+                        <button
+                          onClick={() => { setAdjustError(null); setAdjustingItem(it); }}
+                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg text-xs inline-flex items-center space-x-1"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" />
+                          <span>Adjust</span>
+                        </button>
+                      )}
                       <button
                         onClick={() => onStartOrderForProduct(it.product_sku, '', it.product_name)}
                         className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-lg text-xs inline-flex items-center space-x-1"
@@ -326,10 +331,15 @@ export const Inventory: React.FC<InventoryProps> = ({
                 <h2 className="text-base font-black text-slate-900">Adjust Physical Stock</h2>
                 <p className="text-xs text-slate-500 mt-0.5">{adjustingItem.product_sku} • {adjustingItem.warehouse_name}</p>
               </div>
-              <button onClick={() => setAdjustingItem(null)} className="p-1 text-slate-400 hover:text-slate-600">
+              <button onClick={() => { setAdjustingItem(null); setAdjustError(null); }} className="p-1 text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />
               </button>
             </div>
+            {adjustError && (
+              <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-bold">
+                {adjustError}
+              </div>
+            )}
             <div className="space-y-3 text-xs">
               <div>
                 <label className="font-bold text-slate-700 block mb-1">On-Hand Delta (Current: {adjustingItem.on_hand})</label>
