@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { Pagination } from '../components/Pagination';
+import { usePagedCollection } from '../hooks/usePagedCollection';
+import React, { useState, useCallback } from 'react';
 import {
   Search, SlidersHorizontal, ShoppingCart, ArrowRight, X
 } from 'lucide-react';
@@ -19,9 +21,6 @@ export const Inventory: React.FC<InventoryProps> = ({
   onStartOrderForProduct,
 }) => {
   const isOwner = currentUser.role === 'owner';
-  const [items, setItems] = useState<InventoryItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [whFilter, setWhFilter] = useState<number | undefined>(selectedWarehouse?.id);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [brandFilter, setBrandFilter] = useState<string>('ALL');
@@ -35,31 +34,12 @@ export const Inventory: React.FC<InventoryProps> = ({
 
   const brands = ['ALL', 'Philips', 'Havells', 'Syska', 'Crompton', 'Wipro', 'Orient', 'Polycab', 'Halonix'];
 
-  const loadData = useCallback(() => {
-    fetchInventory(whFilter, brandFilter === 'ALL' ? undefined : brandFilter)
-      .then(data => {
-        setItems(data);
-        setLoadError(null);
-        setLoading(false);
-      })
-      .catch(err => {
-        setLoadError(err?.message || 'Failed to load inventory');
-        setLoading(false);
-      });
-  }, [whFilter, brandFilter]);
-
-  useEffect(() => {
-    fetchInventory(whFilter, brandFilter === 'ALL' ? undefined : brandFilter)
-      .then(data => {
-        setItems(data);
-        setLoadError(null);
-        setLoading(false);
-      })
-      .catch(err => {
-        setLoadError(err?.message || 'Failed to load inventory');
-        setLoading(false);
-      });
-  }, [whFilter, brandFilter]);
+  const loadPage = useCallback((cursor: string | null, signal: AbortSignal) => fetchInventory({
+    warehouse_id: whFilter,
+    brand: brandFilter === 'ALL' ? undefined : brandFilter,
+    search: searchTerm,
+  }, cursor, signal), [whFilter, brandFilter, searchTerm]);
+  const { items, loading, error: loadError, pagination, reload: loadData } = usePagedCollection(loadPage);
 
   const handleSaveAdjustment = async () => {
     if (!adjustingItem) return;
@@ -85,11 +65,6 @@ export const Inventory: React.FC<InventoryProps> = ({
     }
   };
 
-  const filteredItems = items.filter(it =>
-    it.product_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    it.product_sku.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
   return (
     <div className="space-y-6 pb-16 sm:pb-0">
       {(loadError || adjustError) && (
@@ -104,7 +79,7 @@ export const Inventory: React.FC<InventoryProps> = ({
           <div className="flex items-center space-x-2">
             <h1 className="text-xl font-black text-slate-900">Wholesale Inventory Master</h1>
             <span className="text-xs font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800">
-              {filteredItems.length} Entries
+              {items.length} on page
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -170,12 +145,12 @@ export const Inventory: React.FC<InventoryProps> = ({
           <div className="p-8 text-center text-slate-400 text-xs bg-white rounded-2xl border border-slate-200">
             Loading catalog inventory...
           </div>
-        ) : filteredItems.length === 0 ? (
+        ) : items.length === 0 ? (
           <div className="p-8 text-center text-slate-400 text-xs bg-white rounded-2xl border border-slate-200">
             No products match current filters.
           </div>
         ) : (
-          filteredItems.slice(0, 40).map(it => (
+          items.map(it => (
             <div key={it.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
               <div className="flex justify-between items-start gap-2">
                 <div>
@@ -257,12 +232,12 @@ export const Inventory: React.FC<InventoryProps> = ({
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-slate-400">Loading catalog inventory...</td>
                 </tr>
-              ) : filteredItems.length === 0 ? (
+              ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-slate-400">No products match current filters.</td>
                 </tr>
               ) : (
-                filteredItems.map(it => (
+                items.map(it => (
                   <tr key={it.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3 px-4 font-mono font-bold text-slate-900">
                       {it.product_sku}
@@ -321,6 +296,8 @@ export const Inventory: React.FC<InventoryProps> = ({
           </table>
         </div>
       </div>
+
+      <Pagination label="Inventory pages" {...pagination} />
 
       {/* Stock Adjustment Modal */}
       {adjustingItem && (

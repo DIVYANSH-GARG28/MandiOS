@@ -12,7 +12,7 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 
 
 @router.get("/warehouses", response_model=List[WarehouseRead])
-def get_warehouses(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_warehouses(current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")):
     return (
         db.query(Warehouse)
         .filter(Warehouse.distributor_id == current_user.distributor_id, Warehouse.is_active == True)
@@ -21,7 +21,7 @@ def get_warehouses(current_user: User = Depends(get_current_user), db: Session =
 
 
 @router.get("/users", response_model=List[UserRead])
-def get_demo_users(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_demo_users(current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")):
     return (
         db.query(User)
         .filter(User.distributor_id == current_user.distributor_id, User.is_active == True)
@@ -32,7 +32,7 @@ def get_demo_users(current_user: User = Depends(get_current_user), db: Session =
 @router.get("/business-rules", response_model=BusinessRuleRead)
 def get_business_rules(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     rule = get_or_create_business_rules(db, current_user.distributor_id)
     db.commit()
@@ -44,7 +44,7 @@ def get_business_rules(
 def update_business_rules(
     payload: BusinessRuleUpdate,
     owner: User = Depends(require_roles("owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     rule = get_or_create_business_rules(db, owner.distributor_id)
     prev_summary = (

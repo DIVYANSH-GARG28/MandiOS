@@ -1,10 +1,12 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.pagination import PageCursor, PageLimit, page_by_id
 from app.core.security import require_roles
 from app.models.models import Order, TallyQueue, User
 from app.schemas.schemas import TallyQueueRead
@@ -32,20 +34,28 @@ class ReconcileUnknownRequest(BaseModel):
 
 @router.get("/queue", response_model=List[TallyQueueRead])
 def get_tally_queue(
+    response: Response,
+    limit: PageLimit = 50,
+    cursor: PageCursor = None,
     status: Optional[str] = None,
+    include_count: bool = False,
+    include_xml: bool = True,
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     recover_stale_tally_leases(db, distributor_id=current_user.distributor_id)
     query = (
-        db.query(TallyQueue)
+        db.query(TallyQueue).options(joinedload(TallyQueue.order).joinedload(Order.customer))
         .filter(TallyQueue.distributor_id == current_user.distributor_id)
-        .order_by(TallyQueue.id.desc())
     )
+    if not include_xml:
+        query = query.options(defer(TallyQueue.tally_xml))
     if status:
         query = query.filter(TallyQueue.status == status)
 
-    items = query.all()
+    if include_count:
+        response.headers["X-Total-Count"] = str(query.count())
+    items = page_by_id(query, response, TallyQueue.id, limit, cursor, descending=True)
     results = []
     for t in items:
         results.append(TallyQueueRead(
@@ -56,7 +66,7 @@ def get_tally_queue(
             status=t.status,
             attempts=t.attempts,
             last_error=t.last_error,
-            tally_xml=t.tally_xml,
+            tally_xml=t.tally_xml if include_xml else "",
             next_retry_at=t.next_retry_at,
             tally_voucher_guid=t.tally_voucher_guid,
             sync_timestamp=t.sync_timestamp,
@@ -69,7 +79,7 @@ def get_tally_queue(
 def download_tally_xml(
     queue_id: int,
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     entry = (
         db.query(TallyQueue)
@@ -90,7 +100,7 @@ def download_tally_xml(
 def sync_tally_entry(
     req: SyncTriggerRequest,
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     try:
         updated = process_tally_queue_item(
@@ -116,15 +126,13 @@ def sync_tally_entry(
         if "not found" in msg.lower():
             raise HTTPException(status_code=404, detail=msg)
         raise HTTPException(status_code=400, detail=msg)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/reconcile-unknown")
 def reconcile_unknown_entry(
     req: ReconcileUnknownRequest,
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     try:
         updated = reconcile_unknown_tally_item(
@@ -147,7 +155,7 @@ def reconcile_unknown_entry(
 def trigger_due_tally_retries(
     max_items: int = 20,
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     return run_due_tally_retries(
         db,
@@ -160,39 +168,45 @@ def trigger_due_tally_retries(
 
 @router.get("/reconciliation")
 def get_tally_reconciliation(
+    response: Response,
+    limit: PageLimit = 50,
+    cursor: PageCursor = None,
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     did = current_user.distributor_id
-    base = db.query(TallyQueue).filter(TallyQueue.distributor_id == did)
-    total = base.count()
-    synced = base.filter(TallyQueue.status == "SYNCED").count()
-    failed = base.filter(TallyQueue.status == "FAILED").count()
-    pending = base.filter(TallyQueue.status == "PENDING").count()
-    unknown_count = base.filter(TallyQueue.status == "UNKNOWN_NEEDS_RECONCILIATION").count()
+    counts = dict(db.query(TallyQueue.status, func.count(TallyQueue.id)).filter(
+        TallyQueue.distributor_id == did
+    ).group_by(TallyQueue.status).all())
+    total = sum(counts.values())
+    synced = counts.get("SYNCED", 0)
 
-    # Check order <-> queue discrepancies
-    discrepancies = []
-    confirmed_orders = (
-        db.query(Order)
-        .filter(Order.distributor_id == did, Order.status.in_(["CONFIRMED", "SYNCED"]))
-        .all()
+    discrepancy_query = db.query(Order.id, Order.order_number, TallyQueue.status.label("queue_status")).outerjoin(
+        TallyQueue, and_(TallyQueue.order_id == Order.id, TallyQueue.distributor_id == did)
+    ).filter(
+        Order.distributor_id == did, Order.status.in_(("CONFIRMED", "SYNCED")),
+        or_(
+            TallyQueue.id.is_(None),
+            TallyQueue.status == "UNKNOWN_NEEDS_RECONCILIATION",
+            and_(Order.status == "SYNCED", TallyQueue.status != "SYNCED"),
+        ),
     )
-    for o in confirmed_orders:
-        q = o.tally_entry
-        if not q:
-            discrepancies.append({"order_number": o.order_number, "issue": "MISSING_TALLY_QUEUE_ENTRY"})
-        elif q.status == "UNKNOWN_NEEDS_RECONCILIATION":
-            discrepancies.append({"order_number": o.order_number, "issue": "AMBIGUOUS_TALLY_POSTING"})
-        elif o.status == "SYNCED" and q.status != "SYNCED":
-            discrepancies.append({"order_number": o.order_number, "issue": f"STATUS_MISMATCH_ORDER_SYNCED_QUEUE_{q.status}"})
+    discrepancies = []
+    for row in page_by_id(discrepancy_query, response, Order.id, limit, cursor):
+        if row.queue_status is None:
+            issue = "MISSING_TALLY_QUEUE_ENTRY"
+        elif row.queue_status == "UNKNOWN_NEEDS_RECONCILIATION":
+            issue = "AMBIGUOUS_TALLY_POSTING"
+        else:
+            issue = f"STATUS_MISMATCH_ORDER_SYNCED_QUEUE_{row.queue_status}"
+        discrepancies.append({"order_number": row.order_number, "issue": issue})
 
     return {
         "total_queued": total,
         "synced": synced,
-        "failed": failed,
-        "pending": pending,
-        "unknown_needs_reconciliation": unknown_count,
+        "failed": counts.get("FAILED", 0),
+        "pending": counts.get("PENDING", 0),
+        "unknown_needs_reconciliation": counts.get("UNKNOWN_NEEDS_RECONCILIATION", 0),
         "discrepancies": discrepancies,
         "sync_health_percentage": round((synced / total * 100), 1) if total > 0 else 100.0,
         "endpoint_target": f"{settings.TALLY_ENDPOINT} (Tally XML Broker)",

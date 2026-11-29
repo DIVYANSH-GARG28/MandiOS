@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.models.models import BusinessRule, Customer, Inventory
 
@@ -28,8 +30,9 @@ def get_or_create_business_rules(db: Session, distributor_id: int) -> BusinessRu
         .filter(BusinessRule.distributor_id == distributor_id)
         .first()
     )
-    if not rule:
-        rule = BusinessRule(
+    if rule is None:
+        insert = postgresql_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+        db.execute(insert(BusinessRule).values(
             distributor_id=distributor_id,
             version=1,
             routine_max_order_amount=Decimal("100000.00"),
@@ -39,9 +42,8 @@ def get_or_create_business_rules(db: Session, distributor_id: int) -> BusinessRu
             allow_partial_fulfillment=True,
             approval_expiry_hours=24,
             max_stock_age_hours=168,
-        )
-        db.add(rule)
-        db.flush()
+        ).on_conflict_do_nothing(index_elements=[BusinessRule.distributor_id]))
+        rule = db.query(BusinessRule).filter(BusinessRule.distributor_id == distributor_id).one()
     return rule
 
 

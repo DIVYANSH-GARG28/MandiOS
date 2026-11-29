@@ -16,8 +16,8 @@ import {
   fetchWarehouses,
   fetchDemoUsers,
   fetchUserDirectory,
-  fetchApprovals,
-  fetchTallyQueue,
+  fetchPendingApprovalsCount,
+  fetchPendingTallyCount,
   getAuthToken,
   verifySession,
   logoutUser,
@@ -48,12 +48,12 @@ export const App: React.FC = () => {
   const refreshBadges = useCallback((role?: User['role']) => {
     const activeRole = role || currentUser?.role;
     if (activeRole === 'owner' || activeRole === 'accountant') {
-      fetchApprovals('PENDING')
-        .then(res => setPendingApprovalsCount(res.length))
+      fetchPendingApprovalsCount()
+        .then(setPendingApprovalsCount)
         .catch(() => {});
 
-      fetchTallyQueue()
-        .then(res => setPendingTallyCount(res.filter(t => t.status === 'PENDING' || t.status === 'FAILED').length))
+      fetchPendingTallyCount()
+        .then(setPendingTallyCount)
         .catch(() => {});
     } else {
       setPendingApprovalsCount(0);
@@ -172,7 +172,7 @@ export const App: React.FC = () => {
             onOpenHelp={() => setIsWalkthroughOpen(true)}
           />
 
-          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
+          <main key={currentUser.id} className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
             {contextError && (
               <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold flex items-center justify-between">
                 <span>{contextError}</span>
@@ -228,6 +228,7 @@ export const App: React.FC = () => {
               <Approvals
                 currentUser={currentUser}
                 onRefreshCount={() => refreshBadges()}
+                pendingCount={pendingApprovalsCount}
               />
             )}
 

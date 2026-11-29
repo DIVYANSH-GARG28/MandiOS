@@ -1,10 +1,12 @@
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, Query, Request, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.pagination import PageCursor, PageLimit, page_by_id
 from app.core.security import require_roles, verify_pin
 from app.models.models import ApprovalRequest, IntakeEvent, User
 from app.services.ai_executor import run_cpu_inference
@@ -35,17 +37,14 @@ class WhatsAppTextIntakeRequest(BaseModel):
 
 @router.get("/events")
 def list_intake_events(
-    limit: int = Query(30, ge=1, le=100),
+    response: Response,
+    limit: PageLimit = 30,
+    cursor: PageCursor = None,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
-    rows = (
-        db.query(IntakeEvent)
-        .filter(IntakeEvent.distributor_id == current_user.distributor_id)
-        .order_by(IntakeEvent.created_at.desc())
-        .limit(limit)
-        .all()
-    )
+    query = db.query(IntakeEvent).filter(IntakeEvent.distributor_id == current_user.distributor_id)
+    rows = page_by_id(query, response, IntakeEvent.id, limit, cursor, descending=True)
     return [
         {
             "id": r.id,
@@ -66,7 +65,7 @@ def list_intake_events(
 def intake_whatsapp_text(
     req: WhatsAppTextIntakeRequest,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     service = IntakeService(db, distributor_id=current_user.distributor_id)
     try:
@@ -108,45 +107,53 @@ async def intake_voice_note(
     selected_warehouse_id: Optional[int] = Form(default=None),
     draft_id: Optional[str] = Form(default=None),
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     content = await file.read()
     service = IntakeService(db, distributor_id=current_user.distributor_id)
-    try:
+    def precheck() -> None:
         service._check_duplicate_message(external_message_id)
+        db.rollback()
+
+    try:
+        await run_in_threadpool(precheck)
         pre_stt = await run_cpu_inference(
             transcribe_uploaded_audio,
             content,
             file.filename or "note.wav",
             language_hint=language,
         )
-        res = service.ingest_voice_note(
-            audio_bytes=content,
-            filename=file.filename or "note.wav",
-            user_id=current_user.id,
-            language=language,
-            external_message_id=external_message_id,
-            selected_warehouse_id=selected_warehouse_id,
-            draft_id=draft_id,
-            precomputed_stt=pre_stt,
-        )
-        vr = res["voice_response"]
-        upsert_session_event(
-            db,
-            distributor_id=current_user.distributor_id,
-            intake_channel="VOICE_NOTE",
-            outcome="CLARIFICATION" if vr.step == "CLARIFICATION" else ("FAILED" if vr.step == "FAILED" else "STARTED"),
-            draft_id=vr.draft.draft_id if vr.draft else draft_id,
-            routine_eligible_at_intake=(vr.risk_tier == "LOW_RISK_ROUTINE"),
-            clarification_delta=1 if vr.step == "CLARIFICATION" else 0,
-            user_id=current_user.id,
-        )
-        return {
-            "intake_event_id": res["intake_event_id"],
-            "channel": res["channel"],
-            "stt": res["stt"],
-            "voice_response": vr.model_dump(),
-        }
+
+        def persist():
+            res = service.ingest_voice_note(
+                audio_bytes=content,
+                filename=file.filename or "note.wav",
+                user_id=current_user.id,
+                language=language,
+                external_message_id=external_message_id,
+                selected_warehouse_id=selected_warehouse_id,
+                draft_id=draft_id,
+                precomputed_stt=pre_stt,
+            )
+            vr = res["voice_response"]
+            upsert_session_event(
+                db,
+                distributor_id=current_user.distributor_id,
+                intake_channel="VOICE_NOTE",
+                outcome="CLARIFICATION" if vr.step == "CLARIFICATION" else ("FAILED" if vr.step == "FAILED" else "STARTED"),
+                draft_id=vr.draft.draft_id if vr.draft else draft_id,
+                routine_eligible_at_intake=(vr.risk_tier == "LOW_RISK_ROUTINE"),
+                clarification_delta=1 if vr.step == "CLARIFICATION" else 0,
+                user_id=current_user.id,
+            )
+            return {
+                "intake_event_id": res["intake_event_id"],
+                "channel": res["channel"],
+                "stt": res["stt"],
+                "voice_response": vr.model_dump(),
+            }
+
+        return await run_in_threadpool(persist)
     except DuplicateIntakeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
@@ -160,43 +167,51 @@ async def intake_slip_ocr(
     selected_warehouse_id: Optional[int] = Form(default=None),
     draft_id: Optional[str] = Form(default=None),
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     content = await file.read()
     service = IntakeService(db, distributor_id=current_user.distributor_id)
-    try:
+    def precheck() -> None:
         service._check_duplicate_message(external_message_id)
+        db.rollback()
+
+    try:
+        await run_in_threadpool(precheck)
         pre_ocr = await run_cpu_inference(
             extract_slip_ocr,
             content,
             file.filename or "slip.png",
         )
-        res = service.ingest_slip_image(
-            image_bytes=content,
-            filename=file.filename or "slip.png",
-            user_id=current_user.id,
-            external_message_id=external_message_id,
-            selected_warehouse_id=selected_warehouse_id,
-            draft_id=draft_id,
-            precomputed_ocr=pre_ocr,
-        )
-        vr = res["voice_response"]
-        upsert_session_event(
-            db,
-            distributor_id=current_user.distributor_id,
-            intake_channel="HANDWRITTEN_SLIP",
-            outcome="CLARIFICATION" if vr.step == "CLARIFICATION" else ("FAILED" if vr.step == "FAILED" else "STARTED"),
-            draft_id=vr.draft.draft_id if vr.draft else draft_id,
-            routine_eligible_at_intake=(vr.risk_tier == "LOW_RISK_ROUTINE"),
-            clarification_delta=1 if vr.step == "CLARIFICATION" else 0,
-            user_id=current_user.id,
-        )
-        return {
-            "intake_event_id": res["intake_event_id"],
-            "channel": res["channel"],
-            "ocr": res["ocr"],
-            "voice_response": vr.model_dump(),
-        }
+
+        def persist():
+            res = service.ingest_slip_image(
+                image_bytes=content,
+                filename=file.filename or "slip.png",
+                user_id=current_user.id,
+                external_message_id=external_message_id,
+                selected_warehouse_id=selected_warehouse_id,
+                draft_id=draft_id,
+                precomputed_ocr=pre_ocr,
+            )
+            vr = res["voice_response"]
+            upsert_session_event(
+                db,
+                distributor_id=current_user.distributor_id,
+                intake_channel="HANDWRITTEN_SLIP",
+                outcome="CLARIFICATION" if vr.step == "CLARIFICATION" else ("FAILED" if vr.step == "FAILED" else "STARTED"),
+                draft_id=vr.draft.draft_id if vr.draft else draft_id,
+                routine_eligible_at_intake=(vr.risk_tier == "LOW_RISK_ROUTINE"),
+                clarification_delta=1 if vr.step == "CLARIFICATION" else 0,
+                user_id=current_user.id,
+            )
+            return {
+                "intake_event_id": res["intake_event_id"],
+                "channel": res["channel"],
+                "ocr": res["ocr"],
+                "voice_response": vr.model_dump(),
+            }
+
+        return await run_in_threadpool(persist)
     except DuplicateIntakeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
@@ -223,7 +238,7 @@ def verify_whatsapp_webhook(
 async def receive_whatsapp_webhook(
     request: Request,
     x_hub_signature_256: Optional[str] = Header(default=None, alias="X-Hub-Signature-256"),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     if not settings.WHATSAPP_WEBHOOK_ENABLED or not settings.WHATSAPP_APP_SECRET:
         raise HTTPException(
@@ -285,7 +300,7 @@ class ExecuteWhatsAppActionRequest(BaseModel):
 def send_whatsapp_approval_notification(
     approval_id: int,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     appr = (
         db.query(ApprovalRequest)
@@ -304,7 +319,7 @@ def send_whatsapp_approval_notification(
 def execute_whatsapp_signed_action(
     req: ExecuteWhatsAppActionRequest,
     owner: User = Depends(require_roles("owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     if not req.owner_pin or not verify_pin(req.owner_pin, owner.pin_hash):
         raise HTTPException(status_code=401, detail="Valid Owner PIN required to execute WhatsApp approval action.")

@@ -51,6 +51,50 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
   return res;
 }
 
+export interface CollectionPage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+function collectionPath(path: string, params: Record<string, string | number | undefined>, cursor: string | null) {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') query.set(name, String(value));
+  }
+  if (cursor) query.set('cursor', cursor);
+  const qs = query.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+async function collectionPage<T>(
+  path: string,
+  params: Record<string, string | number | undefined>,
+  cursor: string | null,
+  signal: AbortSignal,
+  errorMessage: string,
+): Promise<CollectionPage<T>> {
+  const res = await apiFetch(collectionPath(path, params, cursor), { signal });
+  if (!res.ok) throw new Error(errorMessage);
+  return { items: await res.json(), nextCursor: res.headers.get('X-Next-Cursor') };
+}
+
+async function collectionCount(path: string, status: string) {
+  const res = await apiFetch(collectionPath(path, {
+    status, limit: 1, include_count: 'true', include_xml: path === '/tally/queue' ? 'false' : undefined,
+  }, null));
+  if (!res.ok) throw new Error('Failed to fetch pending count');
+  return Number(res.headers.get('X-Total-Count'));
+}
+
+export function fetchPendingApprovalsCount() {
+  return collectionCount('/approvals', 'PENDING');
+}
+
+export async function fetchPendingTallyCount() {
+  const counts = await Promise.all([collectionCount('/tally/queue', 'PENDING'), collectionCount('/tally/queue', 'FAILED')]);
+  return counts[0] + counts[1];
+}
+
 export async function fetchUserDirectory(): Promise<User[]> {
   const res = await apiFetch('/auth/users');
   if (!res.ok) return [];
@@ -261,15 +305,11 @@ export async function submitSlipOcrIntake(
   return res.json();
 }
 
-export async function fetchOrders(status?: string, customerId?: number, warehouseId?: number): Promise<Order[]> {
-  const params = new URLSearchParams();
-  if (status) params.append('status', status);
-  if (customerId) params.append('customer_id', customerId.toString());
-  if (warehouseId) params.append('warehouse_id', warehouseId.toString());
-
-  const res = await apiFetch(`/orders?${params.toString()}`);
-  if (!res.ok) throw new Error('Failed to fetch orders');
-  return res.json();
+export function fetchOrders(
+  options: { status?: string; customer_id?: number; warehouse_id?: number; search?: string },
+  cursor: string | null, signal: AbortSignal,
+) {
+  return collectionPage<Order>('/orders', options, cursor, signal, 'Failed to fetch orders');
 }
 
 export async function fetchOrderById(id: number): Promise<Order> {
@@ -316,15 +356,11 @@ export async function createOrder(orderPayload: {
   return res.json();
 }
 
-export async function fetchInventory(warehouseId?: number, brand?: string, category?: string): Promise<InventoryItem[]> {
-  const params = new URLSearchParams();
-  if (warehouseId) params.append('warehouse_id', warehouseId.toString());
-  if (brand) params.append('brand', brand);
-  if (category) params.append('category', category);
-
-  const res = await apiFetch(`/inventory?${params.toString()}`);
-  if (!res.ok) throw new Error('Failed to fetch inventory');
-  return res.json();
+export function fetchInventory(
+  options: { warehouse_id?: number; brand?: string; category?: string; search?: string },
+  cursor: string | null, signal: AbortSignal,
+) {
+  return collectionPage<InventoryItem>('/inventory', { ...options, limit: 40 }, cursor, signal, 'Failed to fetch inventory');
 }
 
 export async function adjustInventory(
@@ -352,13 +388,8 @@ export async function adjustInventory(
   return res.json();
 }
 
-export async function fetchCustomers(search?: string): Promise<Customer[]> {
-  const params = new URLSearchParams();
-  if (search) params.append('search', search);
-
-  const res = await apiFetch(`/customers?${params.toString()}`);
-  if (!res.ok) throw new Error('Failed to fetch customers');
-  return res.json();
+export function fetchCustomers(search: string, cursor: string | null, signal: AbortSignal) {
+  return collectionPage<Customer>('/customers', { search }, cursor, signal, 'Failed to fetch customers');
 }
 
 export interface CustomerHistoryResponse {
@@ -395,13 +426,8 @@ export async function fetchCustomerHistory(customerId: number): Promise<Customer
   return res.json();
 }
 
-export async function fetchApprovals(status?: string): Promise<ApprovalRequest[]> {
-  const params = new URLSearchParams();
-  if (status) params.append('status', status);
-
-  const res = await apiFetch(`/approvals?${params.toString()}`);
-  if (!res.ok) throw new Error('Failed to fetch approval requests');
-  return res.json();
+export function fetchApprovals(cursor: string | null, signal: AbortSignal) {
+  return collectionPage<ApprovalRequest>('/approvals', {}, cursor, signal, 'Failed to fetch approval requests');
 }
 
 export async function actionApproval(
@@ -427,13 +453,8 @@ export async function actionApproval(
   return res.json();
 }
 
-export async function fetchTallyQueue(status?: string): Promise<TallyQueueItem[]> {
-  const params = new URLSearchParams();
-  if (status) params.append('status', status);
-
-  const res = await apiFetch(`/tally/queue?${params.toString()}`);
-  if (!res.ok) throw new Error('Failed to fetch Tally sync queue');
-  return res.json();
+export function fetchTallyQueue(cursor: string | null, signal: AbortSignal) {
+  return collectionPage<TallyQueueItem>('/tally/queue', { include_xml: 'false' }, cursor, signal, 'Failed to fetch Tally sync queue');
 }
 
 export async function syncTallyEntry(queueId: number, simulateFailure: boolean = false): Promise<any> {
@@ -452,10 +473,24 @@ export async function syncTallyEntry(queueId: number, simulateFailure: boolean =
   return res.json();
 }
 
-export async function fetchTallyReconciliation(): Promise<any> {
-  const res = await apiFetch('/tally/reconciliation');
-  if (!res.ok) throw new Error('Failed to fetch reconciliation metrics');
-  return res.json();
+export interface TallyDiscrepancy {
+  order_number: string;
+  issue: string;
+}
+
+export interface TallyReconciliation {
+  total_queued: number;
+  synced: number;
+  failed: number;
+  sync_health_percentage: number;
+  discrepancies: TallyDiscrepancy[];
+}
+
+export async function fetchTallyReconciliation(cursor: string | null, signal: AbortSignal) {
+  const res = await apiFetch(collectionPath('/tally/reconciliation', { limit: 10 }, cursor), { signal });
+  if (!res.ok) throw new Error('Failed to fetch Tally reconciliation');
+  const summary: TallyReconciliation = await res.json();
+  return { summary, items: summary.discrepancies, nextCursor: res.headers.get('X-Next-Cursor') };
 }
 
 export async function retryDueTallyEntries(maxItems: number = 20): Promise<any> {
@@ -484,9 +519,14 @@ export async function reconcileUnknownTallyItem(
   return res.json();
 }
 
-export async function downloadTallyXml(queueId: number, orderNumber?: string): Promise<void> {
+export async function fetchTallyXml(queueId: number): Promise<Response> {
   const res = await apiFetch(`/tally/queue/${queueId}/xml`);
-  if (!res.ok) throw new Error('Failed to download Tally XML');
+  if (!res.ok) throw new Error('Failed to load Tally XML');
+  return res;
+}
+
+export async function downloadTallyXml(queueId: number, orderNumber?: string): Promise<void> {
+  const res = await fetchTallyXml(queueId);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -574,11 +614,8 @@ export async function downloadCsvTemplate(filename: string): Promise<void> {
   URL.revokeObjectURL(url);
 }
 
-export async function fetchLearnedAliases(status?: string): Promise<import('../types').LearnedAlias[]> {
-  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-  const res = await apiFetch(`/learning/aliases${qs}`);
-  if (!res.ok) throw new Error('Failed to fetch learned aliases');
-  return res.json();
+export function fetchLearnedAliases(cursor: string | null, signal: AbortSignal) {
+  return collectionPage<import('../types').LearnedAlias>('/learning/aliases', { limit: 12 }, cursor, signal, 'Failed to fetch learned aliases');
 }
 
 export async function createLearnedAlias(payload: {
@@ -629,11 +666,8 @@ export async function downloadPilotTelemetryExport(format: 'csv' | 'json', inclu
   URL.revokeObjectURL(url);
 }
 
-export async function fetchIncidents(status?: string): Promise<import('../types').IncidentReport[]> {
-  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
-  const res = await apiFetch(`/telemetry/incidents${qs}`);
-  if (!res.ok) throw new Error('Failed to fetch incidents');
-  return res.json();
+export function fetchIncidents(cursor: string | null, signal: AbortSignal) {
+  return collectionPage<import('../types').IncidentReport>('/telemetry/incidents', { limit: 8 }, cursor, signal, 'Failed to fetch incidents');
 }
 
 export async function createIncident(payload: {

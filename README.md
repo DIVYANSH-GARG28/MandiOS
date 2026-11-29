@@ -234,7 +234,7 @@ flowchart TB
 
 **Key Architectural Decisions**:
 - **Single-Origin Docker Option**: In Hugging Face Spaces / Docker, FastAPI serves the built Vite `frontend/dist` bundle directly on port `7860` while keeping unmatched `/api/*` paths returning JSON `404` errors, eliminating CORS complexity in single-container deployments while supporting split Vite builds via `VITE_API_BASE_URL`.
-- **PostgreSQL + SQLite Portability**: Database initialization normalizes `postgres://` to `postgresql://`, configures `pool_pre_ping=True` (`pool_recycle=300`) for serverless PostgreSQL providers like Neon, enables SQLite WAL + `PRAGMA foreign_keys=ON`, and scopes SQLite `BEGIN IMMEDIATE` write locks to the SQLite dialect while PostgreSQL uses row locks (`with_for_update()`).
+- **PostgreSQL + SQLite portability.** The app and Alembic normalize `postgres://` and `postgresql://` to the installed psycopg driver. Keep the file-backed SQLite default for local deployments and use `postgresql+psycopg://` with an appropriate TLS setting for PostgreSQL. Run `alembic upgrade head` against the chosen database before starting the application. SQLite uses WAL and `BEGIN IMMEDIATE` for financial writes. PostgreSQL uses bounded lock waits and tenant-scoped row locks.
 
 ---
 
@@ -403,6 +403,10 @@ Configure environment variables via `.env` (gitignored) or container secrets. Fu
 | `ALLOW_DEMO_SEED` | Optional (default `true`) | Seeds sample catalog/users if `true`; bootstraps a single clean `owner` account if `false` |
 | `SECRET_KEY` | Yes when `APP_ENV=production` | HMAC signing secret (`>= 32` characters required in production; generate with `python3 -c "import secrets; print(secrets.token_hex(32))"`) |
 | `DATABASE_URL` | Optional (default `sqlite:///./mandiflow.db`) | SQLite file path or PostgreSQL URI (`postgresql://...`) |
+| `DB_POOL_SIZE`, `API_MAX_IN_FLIGHT`, `API_MAX_WAITERS` | Optional (16, 16, 128 per process) | Fixed pool size, active API requests, and queued requests |
+| `DB_POOL_TIMEOUT_SECONDS`, `API_QUEUE_TIMEOUT_SECONDS` | Optional (0.35, 0.85) | Connection checkout and admission deadlines |
+| `SQLITE_BUSY_TIMEOUT_MS`, `SQLITE_WAL_CHECKPOINT_SECONDS`, `SQLITE_WAL_CHECKPOINT_BYTES` | Optional (750 ms, 5 s, 16 MiB) | SQLite lock wait and best-effort WAL maintenance thresholds |
+| `POSTGRES_LOCK_TIMEOUT_MS`, `POSTGRES_STATEMENT_TIMEOUT_MS` | Optional (1,000 ms, 5,000 ms) | PostgreSQL lock and statement deadlines |
 | `TALLY_SIMULATION_MODE` | Optional (default `true`) | Simulates Tally sync with `SIM-*` voucher IDs instead of calling local HTTP XML server |
 | `TALLY_ENDPOINT` | When `TALLY_SIMULATION_MODE=false` | Local/LAN Tally HTTP endpoint (e.g. `http://localhost:9000`, validated against `TALLY_ALLOWLIST_HOSTS`) |
 | `WHISPER_MODEL_SIZE` | Optional (default `base`) | Local `faster-whisper` model tier cached under `WHISPER_CACHE_DIR` (`tiny`/`base`/`small`) |

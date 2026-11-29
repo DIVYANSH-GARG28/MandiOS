@@ -21,7 +21,7 @@ test.describe('MandiFlow OS — Live Browser E2E Suite', () => {
 
     // 1. PIN Login as Counter Operator
     await expect(page.getByText('MandiFlow OS Sign In')).toBeVisible();
-    await page.locator('#login-account').selectOption('operator');
+    await page.locator('select#login-account').selectOption('operator');
     await page.locator('#login-pin').fill('1234');
     await page.getByRole('button', { name: /Authenticate & Continue/i }).click();
 
@@ -90,7 +90,7 @@ test.describe('MandiFlow OS — Live Browser E2E Suite', () => {
 
     // 6. Switch Role to Owner (PIN 9999) to access Approvals, Tally Sync, Incident Resolve & Settings
     await page.getByTitle('Switch authenticated role').click();
-    await page.locator('#login-account').selectOption('owner');
+    await page.locator('select#login-account').selectOption('owner');
     await page.locator('#login-pin').fill('9999');
     await page.getByRole('button', { name: /Authenticate & Continue/i }).click();
 
@@ -136,7 +136,7 @@ test.describe('MandiFlow OS — Live Browser E2E Suite', () => {
     // 1. 1440x900 Desktop Dashboard & Y-axis clipping verification (DEF-09)
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
-    await page.locator('#login-account').selectOption('owner');
+    await page.locator('select#login-account').selectOption('owner');
     await page.locator('#login-pin').fill('9999');
     await page.getByRole('button', { name: /Authenticate & Continue/i }).click();
     await expect(page.getByText('Godown Stock & Orders Distribution')).toBeVisible();

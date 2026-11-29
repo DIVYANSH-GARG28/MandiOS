@@ -127,7 +127,7 @@ def revoke_session_token(db: Session, token: str) -> None:
 
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ) -> User:
     if not credentials or credentials.scheme.lower() != "bearer":
         raise HTTPException(status_code=401, detail="Authentication required.")
@@ -142,6 +142,10 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Authenticated user not found or inactive.")
     if payload.get("ver") != user.token_version:
         raise HTTPException(status_code=401, detail="Session invalidated. Please sign in again.")
+    # The authenticated identity is a snapshot. Return the connection before the
+    # route (or its role check) waits on a worker, upload, lock or remote call.
+    db.expunge(user)
+    db.rollback()
     return user
 
 

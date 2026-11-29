@@ -40,7 +40,7 @@ class BootstrapOwnerRequest(BaseModel):
 @router.get("/users", response_model=List[UserRead])
 def get_public_user_directory(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     """Tenant-scoped active staff directory (requires auth in production; demo kiosk defaults cleanly)."""
     if credentials:
@@ -65,7 +65,7 @@ def get_public_user_directory(
 
 
 @router.post("/bootstrap-owner")
-def bootstrap_first_owner(req: BootstrapOwnerRequest, db: Session = Depends(get_db)):
+def bootstrap_first_owner(req: BootstrapOwnerRequest, db: Session = Depends(get_db, scope="function")):
     """First-run setup endpoint when no users exist in a fresh production database."""
     if db.query(User).count() > 0:
         raise HTTPException(status_code=403, detail="Bootstrap disabled: users already configured.")
@@ -113,7 +113,7 @@ def bootstrap_first_owner(req: BootstrapOwnerRequest, db: Session = Depends(get_
 
 
 @router.post("/login")
-def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(req: LoginRequest, request: Request, db: Session = Depends(get_db, scope="function")):
     client_ip = get_client_ip(request)
     username = req.username.strip().lower()
     throttle_key = f"{req.distributor_code or 'default'}:{username}"
@@ -128,6 +128,9 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         q = q.filter(User.distributor_id == dist.id)
 
     user = q.order_by(User.id.asc()).first()
+    if user:
+        db.expunge(user)
+    db.rollback()
     if not user or not verify_pin(req.pin, user.pin_hash):
         record_login_failure(throttle_key, client_ip)
         raise HTTPException(status_code=401, detail="Invalid username or PIN.")
@@ -163,7 +166,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
 def logout(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     if credentials:
         revoke_session_token(db, credentials.credentials)

@@ -1,9 +1,10 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.pagination import PageCursor, PageLimit, page_by_id
 from app.core.security import get_current_user, require_roles
 from app.models.models import AuditLog, LearnedAlias, User
 from app.services.learning_service import record_verified_alias, revoke_learned_alias
@@ -21,18 +22,21 @@ class LearnedAliasCreate(BaseModel):
 
 @router.get("/aliases")
 def list_learned_aliases(
+    response: Response,
+    limit: PageLimit = 50,
+    cursor: PageCursor = None,
     status: Optional[str] = None,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     q = (
         db.query(LearnedAlias)
         .filter(LearnedAlias.distributor_id == current_user.distributor_id)
-        .order_by(LearnedAlias.id.desc())
+
     )
     if status:
         q = q.filter(LearnedAlias.status == status.upper())
-    rows = q.all()
+    rows = page_by_id(q, response, LearnedAlias.id, limit, cursor, descending=True)
     return [
         {
             "id": r.id,
@@ -56,7 +60,7 @@ def list_learned_aliases(
 def create_learned_alias(
     req: LearnedAliasCreate,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     try:
         alias = record_verified_alias(
@@ -86,7 +90,7 @@ def create_learned_alias(
 def revoke_alias(
     alias_id: int,
     owner: User = Depends(require_roles("owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     try:
         alias = revoke_learned_alias(db, owner.distributor_id, alias_id, owner.id)

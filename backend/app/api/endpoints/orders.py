@@ -1,10 +1,12 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, or_
+from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.database import get_db
+from app.core.pagination import PageCursor, PageLimit, page_by_id
 from app.core.security import get_current_user, require_roles
-from app.models.models import Order, OrderDraftRecord, AuditLog, User
+from app.models.models import Customer, Order, OrderDraftRecord, OrderItem, AuditLog, User
 from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
 from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderNotFoundError, OrderService
@@ -62,13 +64,21 @@ def _serialize_order(o: Order) -> OrderRead:
 
 @router.get("", response_model=List[OrderRead])
 def get_orders(
+    response: Response,
     status: Optional[str] = None,
     customer_id: Optional[int] = None,
     warehouse_id: Optional[int] = None,
+    search: Optional[str] = Query(None, max_length=150),
+    limit: PageLimit = 50,
+    cursor: PageCursor = None,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db, scope="function")
 ):
-    query = db.query(Order).filter(Order.distributor_id == current_user.distributor_id).order_by(Order.id.desc())
+    did = current_user.distributor_id
+    query = db.query(Order).options(
+        joinedload(Order.customer), joinedload(Order.warehouse), joinedload(Order.created_by_user),
+        joinedload(Order.tally_entry), selectinload(Order.items).joinedload(OrderItem.product),
+    ).filter(Order.distributor_id == did)
     if status:
         query = query.filter(Order.status == status)
     if customer_id:
@@ -76,17 +86,21 @@ def get_orders(
     if warehouse_id:
         query = query.filter(Order.warehouse_id == warehouse_id)
 
-    return [_serialize_order(o) for o in query.all()]
+    if search and (term := search.strip()):
+        query = query.outerjoin(Customer, and_(Order.customer_id == Customer.id, Customer.distributor_id == did)).filter(
+            or_(Order.order_number.icontains(term, autoescape=True), Customer.name.icontains(term, autoescape=True))
+        )
+    return [_serialize_order(o) for o in page_by_id(query, response, Order.id, limit, cursor, descending=True)]
 
 
 @router.get("/audit-logs", response_model=List[AuditLogRead])
 def get_audit_logs(
     limit: int = Query(50, ge=1, le=200),
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     logs = (
-        db.query(AuditLog)
+        db.query(AuditLog).options(joinedload(AuditLog.user))
         .filter(AuditLog.distributor_id == current_user.distributor_id)
         .order_by(AuditLog.id.desc())
         .limit(limit)
@@ -110,7 +124,7 @@ def get_audit_logs(
 def create_order(
     payload: OrderCreate,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db, scope="function")
 ):
     service = OrderService(db, distributor_id=current_user.distributor_id)
     items_data = [item.model_dump() for item in payload.items]
@@ -167,12 +181,12 @@ def create_order(
         return _serialize_order(order)
     except (IdempotencyConflictError, ConcurrencyConflictError) as e:
         raise HTTPException(status_code=409, detail=str(e))
-    except Exception as e:
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{id}", response_model=OrderRead)
-def get_order_by_id(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_order_by_id(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")):
     o = db.query(Order).filter(Order.id == id, Order.distributor_id == current_user.distributor_id).first()
     if not o:
         raise HTTPException(status_code=404, detail="Order not found")
@@ -184,7 +198,7 @@ def cancel_order(
     id: int,
     payload: Optional[OrderCancelRequest] = None,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db, scope="function")
 ):
     service = OrderService(db, distributor_id=current_user.distributor_id)
     try:

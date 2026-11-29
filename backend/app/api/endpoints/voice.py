@@ -15,6 +15,7 @@ from app.schemas.schemas import (
     VoiceProcessResponse,
 )
 from app.services.ai_executor import run_cpu_inference
+from app.services.catalog_matcher import PRODUCT_CLARIFICATION_REASONS
 from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
 from app.services.speech_service import transcribe_uploaded_audio
@@ -69,7 +70,7 @@ async def transcribe_voice_audio(
 def process_voice_input(
     req: VoiceProcessRequest,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     t0 = time.perf_counter()
     req.user_id = current_user.id
@@ -103,7 +104,7 @@ def process_voice_input(
 @router.get("/drafts/current", response_model=Optional[VoiceProcessResponse])
 def get_current_draft(
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     service = VoiceService(db, distributor_id=current_user.distributor_id)
     rec = service.get_active_draft_record(current_user.id)
@@ -137,7 +138,7 @@ def get_current_draft(
 def apply_clarification(
     req: ClarificationApplyRequest,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     dist_id = current_user.distributor_id
     service = VoiceService(db, distributor_id=dist_id)
@@ -231,7 +232,7 @@ def apply_clarification(
             unit = target.pack_units or "PCS"
             raw_qty = target.cartons if (unit == "CARTON" and target.cartons) else target.quantity
             draft.items[idx] = service.build_resolved_item(prod, raw_qty, unit)
-        elif reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
+        elif reason in PRODUCT_CLARIFICATION_REASONS and prod_cands:
             speech_msg, opts = service.build_product_clarification(reason, prod_cands, idx)
             service.recalculate_draft_totals(draft)
             persisted = service._persist_draft(draft, rec, current_user.id, "CLARIFICATION", f"Selected {req.field}: {req.value}")
@@ -278,7 +279,7 @@ def patch_draft_item(
     line_index: int,
     req: DraftItemPatchRequest,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     dist_id = current_user.distributor_id
     rec = (
@@ -332,7 +333,7 @@ def delete_draft_item(
     line_index: int,
     expected_version: Optional[int] = Query(default=None),
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     dist_id = current_user.distributor_id
     rec = (
@@ -371,7 +372,7 @@ def delete_draft_item(
 def cancel_draft(
     draft_id: str,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     rec = (
         db.query(OrderDraftRecord)
@@ -395,7 +396,7 @@ def confirm_persistent_draft(
     draft_id: str,
     req: DraftConfirmRequest,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     dist_id = current_user.distributor_id
     rec = (
@@ -438,7 +439,7 @@ def confirm_persistent_draft(
         )
     except (IdempotencyConflictError, ConcurrencyConflictError) as e:
         raise HTTPException(status_code=409, detail=str(e))
-    except Exception as e:
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     rec.status = "CONVERTED"

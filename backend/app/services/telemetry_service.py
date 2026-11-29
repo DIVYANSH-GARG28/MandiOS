@@ -2,6 +2,7 @@ import csv
 import io
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.models import AuditLog, IncidentReport, Order, OrderSessionEvent, TallyQueue
@@ -103,59 +104,49 @@ def compute_pilot_kpis(
     include_demo: bool = False,
 ) -> Dict[str, Any]:
     """Compute truthful pilot metrics without fabricated baselines or fake denominators."""
-    q = db.query(OrderSessionEvent).filter(OrderSessionEvent.distributor_id == distributor_id)
+    event = OrderSessionEvent
+    event_filters = [event.distributor_id == distributor_id]
     if not include_demo:
-        q = q.filter(OrderSessionEvent.is_demo == False)  # noqa: E712
-    events = q.all()
+        event_filters.append(event.is_demo.is_(False))
 
-    total_sessions = len(events)
-    eligible_events = [e for e in events if e.routine_eligible_at_intake]
-    eligible_total = len(eligible_events)
-    automated_eligible = sum(1 for e in eligible_events if e.outcome == "COMPLETED_AUTOMATED")
-    failed_eligible = sum(1 for e in eligible_events if e.outcome == "FAILED")
+    eligible = event.routine_eligible_at_intake.is_(True)
 
-    routine_automation_rate_pct = (
-        round((automated_eligible / eligible_total) * 100.0, 1) if eligible_total > 0 else 0.0
+    def count_when(predicate):
+        return func.count(case((predicate, 1)))
+
+    total_sessions, eligible_total, automated_eligible, failed_eligible, clarification_sessions, exception_sessions, avg_duration = (
+        db.query(
+            func.count(event.id),
+            count_when(eligible),
+            count_when(and_(eligible, event.outcome == "COMPLETED_AUTOMATED")),
+            count_when(and_(eligible, event.outcome == "FAILED")),
+            count_when(or_(event.clarification_count > 0, event.outcome == "CLARIFICATION")),
+            count_when(or_(event.exception_count > 0, event.outcome == "PENDING_APPROVAL")),
+            func.avg(event.processing_duration_ms),
+        ).filter(*event_filters).one()
     )
+    channel_breakdown = dict(db.query(event.intake_channel, func.count(event.id)).filter(
+        *event_filters
+    ).group_by(event.intake_channel).all())
 
-    clarification_sessions = sum(1 for e in events if e.clarification_count > 0 or e.outcome == "CLARIFICATION")
-    exception_sessions = sum(1 for e in events if e.exception_count > 0 or e.outcome == "PENDING_APPROVAL")
-    clarification_rate_pct = (
-        round((clarification_sessions / total_sessions) * 100.0, 1) if total_sessions > 0 else 0.0
+    simulated = or_(
+        func.substr(TallyQueue.tally_voucher_guid, 1, 4) == "SIM-",
+        func.substr(TallyQueue.last_error, 1, 10) == "SIMULATED_",
     )
-    exception_rate_pct = (
-        round((exception_sessions / total_sessions) * 100.0, 1) if total_sessions > 0 else 0.0
-    )
-
-    durations = [e.processing_duration_ms for e in events if e.processing_duration_ms is not None]
-    avg_processing_ms = round(sum(durations) / len(durations), 1) if durations else None
-
-    channel_breakdown: Dict[str, int] = {}
-    for e in events:
-        channel_breakdown[e.intake_channel] = channel_breakdown.get(e.intake_channel, 0) + 1
-
-    # Tally metrics: strictly separate simulated entries from live Tally syncs
-    tally_rows = db.query(TallyQueue).filter(TallyQueue.distributor_id == distributor_id).all()
-    simulated_rows = []
-    live_rows = []
-    for row in tally_rows:
-        is_sim = bool(
-            (row.tally_voucher_guid and row.tally_voucher_guid.startswith("SIM-"))
-            or (row.last_error and row.last_error.startswith("SIMULATED_"))
-        )
-        if is_sim:
-            simulated_rows.append(row)
-        else:
-            live_rows.append(row)
-
-    live_synced = sum(1 for r in live_rows if r.status == "SYNCED")
-    live_failed = sum(1 for r in live_rows if r.status in ("FAILED", "UNKNOWN_NEEDS_RECONCILIATION"))
+    live = case((simulated, False), else_=True).is_(True)
+    live_total, live_synced, live_failed, simulated_count = db.query(
+        count_when(live),
+        count_when(and_(live, TallyQueue.status == "SYNCED")),
+        count_when(and_(live, TallyQueue.status.in_(("FAILED", "UNKNOWN_NEEDS_RECONCILIATION")))),
+        count_when(simulated),
+    ).filter(TallyQueue.distributor_id == distributor_id).one()
     live_evaluated = live_synced + live_failed
-    live_tally_sync_rate_pct = round((live_synced / live_evaluated) * 100.0, 1) if live_evaluated > 0 else 0.0
+    live_tally_sync_rate_pct = round(live_synced / live_evaluated * 100.0, 1) if live_evaluated else 0.0
 
-    incidents = db.query(IncidentReport).filter(IncidentReport.distributor_id == distributor_id).all()
-    open_incidents = sum(1 for inc in incidents if inc.status in ("OPEN", "INVESTIGATING"))
-    resolved_incidents = sum(1 for inc in incidents if inc.status == "RESOLVED")
+    open_incidents, resolved_incidents = db.query(
+        count_when(IncidentReport.status.in_(("OPEN", "INVESTIGATING"))),
+        count_when(IncidentReport.status == "RESOLVED"),
+    ).filter(IncidentReport.distributor_id == distributor_id).one()
 
     return {
         "include_demo": include_demo,
@@ -163,22 +154,22 @@ def compute_pilot_kpis(
         "routine_eligible_total": eligible_total,
         "routine_automated_count": automated_eligible,
         "failed_eligible_count": failed_eligible,
-        "routine_automation_rate_pct": routine_automation_rate_pct,
+        "routine_automation_rate_pct": round(automated_eligible / eligible_total * 100.0, 1) if eligible_total else 0.0,
         "eligible_denominator_zero": eligible_total == 0,
         "target_routine_automation_pct": 70.0,
         "target_benchmark_label": "Pilot Target: 70% routine automation (target benchmark, not measured baseline)",
         "clarification_sessions": clarification_sessions,
-        "clarification_rate_pct": clarification_rate_pct,
+        "clarification_rate_pct": round(clarification_sessions / total_sessions * 100.0, 1) if total_sessions else 0.0,
         "exception_sessions": exception_sessions,
-        "exception_rate_pct": exception_rate_pct,
-        "avg_processing_ms": avg_processing_ms,
+        "exception_rate_pct": round(exception_sessions / total_sessions * 100.0, 1) if total_sessions else 0.0,
+        "avg_processing_ms": round(float(avg_duration), 1) if avg_duration is not None else None,
         "channel_breakdown": channel_breakdown,
-        "live_tally_total": len(live_rows),
+        "live_tally_total": live_total,
         "live_tally_evaluated": live_evaluated,
         "live_tally_synced": live_synced,
         "live_tally_failed": live_failed,
         "live_tally_sync_rate_pct": live_tally_sync_rate_pct,
-        "simulated_tally_count": len(simulated_rows),
+        "simulated_tally_count": simulated_count,
         "open_incidents_count": open_incidents,
         "resolved_incidents_count": resolved_incidents,
     }

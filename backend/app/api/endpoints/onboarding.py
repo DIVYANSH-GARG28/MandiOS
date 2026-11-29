@@ -122,7 +122,7 @@ def _finalize_csv_transaction(
     return "partial" if not atomic else "atomic"
 
 @router.get("/status")
-def get_onboarding_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_onboarding_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")):
     did = current_user.distributor_id
     products_count = db.query(Product).filter(Product.distributor_id == did).count()
     customers_count = db.query(Customer).filter(Customer.distributor_id == did).count()
@@ -202,7 +202,7 @@ async def import_products_csv(
     upsert: bool = False,
     atomic: bool = True,
     owner: User = Depends(require_roles("owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     did = owner.distributor_id
     reader = await _read_csv_upload(file)
@@ -333,7 +333,7 @@ async def import_customers_csv(
     upsert: bool = False,
     atomic: bool = True,
     owner: User = Depends(require_roles("owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     did = owner.distributor_id
     reader = await _read_csv_upload(file)
@@ -458,7 +458,7 @@ async def import_inventory_csv(
     upsert: bool = True,
     atomic: bool = True,
     owner: User = Depends(require_roles("owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     did = owner.distributor_id
     reader = await _read_csv_upload(file)
@@ -587,7 +587,7 @@ async def import_inventory_csv(
 
 # 3. Demo / Testing Helper Utilities (Explicitly guarded)
 @router.post("/load-sample-catalog")
-def load_sample_catalog(_owner: User = Depends(require_roles("owner")), db: Session = Depends(get_db)):
+def load_sample_catalog(_owner: User = Depends(require_roles("owner")), db: Session = Depends(get_db, scope="function")):
     if settings.APP_ENV == "production" or (settings.APP_ENV != "test" and not settings.ALLOW_DEMO_SEED):
         raise HTTPException(status_code=403, detail="Demo seed is disabled in production.")
     seed_database()
@@ -597,7 +597,7 @@ def load_sample_catalog(_owner: User = Depends(require_roles("owner")), db: Sess
     }
 
 @router.post("/reset-to-empty")
-def reset_database_to_empty(owner: User = Depends(require_roles("owner")), db: Session = Depends(get_db)):
+def reset_database_to_empty(owner: User = Depends(require_roles("owner")), db: Session = Depends(get_db, scope="function")):
     if settings.APP_ENV == "production" or (settings.APP_ENV != "test" and not settings.ALLOW_DEMO_SEED):
         raise HTTPException(status_code=403, detail="Destructive demo reset is disabled in production.")
     did = owner.distributor_id

@@ -126,12 +126,15 @@ def test_mf14_spa_serving_and_hf_spaces_contract(tmp_path, monkeypatch):
 def test_mf14_ensure_initial_owner_and_postgres_url_normalization(tmp_path, monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from app.core.database import Base, _normalize_db_url
+    from app.core.database import Base, normalize_db_url
     from app.main import ensure_initial_owner
     from app.models.models import Order, Product, User
 
-    # postgres:// is normalized cleanly to postgresql:// for SQLAlchemy 2.x + Neon/Supabase
-    assert _normalize_db_url("postgres://u:p@host:5432/db?sslmode=require").startswith("postgresql://")
+    # Both standard PostgreSQL URI schemes use the installed psycopg driver.
+    for scheme in ("postgres", "postgresql"):
+        url = normalize_db_url(f"{scheme}://u:p@host:5432/db?sslmode=require")
+        assert url.drivername == "postgresql+psycopg"
+        assert url.query["sslmode"] == "require"
 
     # Test DB safety rejects Neon/Supabase/PostgreSQL URLs
     import pytest

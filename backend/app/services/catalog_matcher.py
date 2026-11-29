@@ -7,6 +7,11 @@ from app.models.models import Customer, Order, OrderItem, Product, Warehouse
 from app.services.learning_service import lookup_active_learned_alias
 from app.services.semantic_matcher import rank_products_semantically
 
+MAX_MATCH_CANDIDATES = 512
+PRODUCT_CLARIFICATION_REASONS = (
+    "BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS", "PRODUCT_AMBIGUOUS",
+)
+
 
 class CatalogMatcher:
     def __init__(self, db: Session, distributor_id: int = 1):
@@ -188,22 +193,42 @@ class CatalogMatcher:
             query = query.filter(Product.category.ilike(f"%{detected_cat}%"))
 
         has_spec_filters = bool(detected_brand or wattage_hint or detected_cat)
-        matching_products = query.all()
+        if color_hint and has_spec_filters:
+            query = query.filter(Product.color_cct.icontains(color_hint, autoescape=True))
+        matching_products = query.order_by(Product.id).limit(MAX_MATCH_CANDIDATES + 1).all()
 
         if not matching_products:
-            if has_spec_filters:
-                return None, [], "NOT_FOUND"
-            matching_products = base_query.all()
+            return None, [], "NOT_FOUND"
 
-        if color_hint:
+        if len(matching_products) > MAX_MATCH_CANDIDATES:
+            # Derive distinguishing options from the full filtered set. A
+            # limited prefix can hide other brands, wattages or colours.
+            for field, missing, reason in (
+                (Product.brand, not detected_brand, "BRAND_AMBIGUOUS"),
+                (Product.wattage, not wattage_hint, "WATTAGE_AMBIGUOUS"),
+                (Product.color_cct, not color_hint, "CCT_AMBIGUOUS"),
+            ):
+                if not missing:
+                    continue
+                representatives = [
+                    row[0] for row in query.with_entities(func.min(Product.id)).filter(
+                        field.is_not(None)
+                    ).group_by(field).order_by(field).limit(5)
+                ]
+                if len(representatives) > 1:
+                    products = {p.id: p for p in base_query.filter(Product.id.in_(representatives))}
+                    return None, [
+                        self._candidate(products[pid], category_hint=detected_cat) for pid in representatives
+                    ], reason
+            return None, [self._candidate(p, category_hint=detected_cat) for p in matching_products[:4]], "PRODUCT_AMBIGUOUS"
+
+        if color_hint and not has_spec_filters:
             color_matches = [
                 p for p in matching_products
                 if p.color_cct and color_hint.lower() in p.color_cct.lower()
             ]
             if color_matches:
                 matching_products = color_matches
-            elif has_spec_filters:
-                return None, [], "NOT_FOUND"
 
         if len(matching_products) == 1:
             return matching_products[0], [], "EXACT_MATCH"
@@ -211,18 +236,7 @@ class CatalogMatcher:
         affinity = self.get_customer_product_affinity(customer_id)
 
         def _serialize_candidate(p: Product) -> Dict[str, Any]:
-            return {
-                "product_id": p.id,
-                "sku": p.sku,
-                "model_name": p.model_name,
-                "brand": p.brand,
-                "category": p.category,
-                "wattage": p.wattage,
-                "color_cct": p.color_cct,
-                "price": float(p.base_price),
-                "pack_size": p.pack_size,
-                "history_qty": affinity.get(p.id, 0),
-            }
+            return self._candidate(p, history_qty=affinity.get(p.id, 0))
 
         # Dynamic ambiguity detection across distinguishing attributes (only when spec filters narrowed >1 candidate)
         if has_spec_filters and len(matching_products) > 1:
@@ -295,6 +309,21 @@ class CatalogMatcher:
             return None, [_serialize_candidate(p) for p in ordered], "CCT_AMBIGUOUS" if len({p.brand for p in ordered}) == 1 and len({p.wattage for p in ordered}) == 1 else "BRAND_AMBIGUOUS"
 
         return None, [], "NOT_FOUND"
+
+    @staticmethod
+    def _candidate(product: Product, **context) -> Dict[str, Any]:
+        return {
+            "product_id": product.id,
+            "sku": product.sku,
+            "model_name": product.model_name,
+            "brand": product.brand,
+            "category": product.category,
+            "wattage": product.wattage,
+            "color_cct": product.color_cct,
+            "price": float(product.base_price),
+            "pack_size": product.pack_size,
+            **context,
+        }
 
     def match_warehouse(self, code_or_name: Optional[str]) -> Optional[Warehouse]:
         """Resolve warehouse by code or name"""

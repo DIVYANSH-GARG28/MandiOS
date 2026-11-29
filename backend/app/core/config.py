@@ -1,6 +1,6 @@
 import os
 from typing import List
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 from pydantic_settings import BaseSettings
 
 _DEV_DEFAULT_SECRET = "mandiflow_dev_only_ephemeral_secret_change_in_prod"
@@ -13,6 +13,16 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"  # development, test, production
     ALLOW_DEMO_SEED: bool = True
     DATABASE_URL: str = "sqlite:///./mandiflow.db"
+    DB_POOL_SIZE: int = Field(16, ge=1, le=32)
+    DB_POOL_TIMEOUT_SECONDS: float = Field(0.35, gt=0)
+    API_MAX_IN_FLIGHT: int = Field(16, ge=1, le=32)
+    API_MAX_WAITERS: int = Field(128, ge=0)
+    API_QUEUE_TIMEOUT_SECONDS: float = Field(0.85, gt=0)
+    SQLITE_BUSY_TIMEOUT_MS: int = Field(750, ge=1)
+    SQLITE_WAL_CHECKPOINT_SECONDS: float = Field(5, gt=0)
+    SQLITE_WAL_CHECKPOINT_BYTES: int = Field(16 * 1024 * 1024, ge=1)
+    POSTGRES_LOCK_TIMEOUT_MS: int = Field(1000, ge=1)
+    POSTGRES_STATEMENT_TIMEOUT_MS: int = Field(5000, ge=1)
     SECRET_KEY: str = _DEV_DEFAULT_SECRET
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 8  # 8 hours

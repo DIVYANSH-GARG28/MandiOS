@@ -220,13 +220,15 @@ def enqueue_tally_sync(db: Session, order_id: int, tally_xml: str, distributor_i
 def recover_stale_tally_leases(db: Session, distributor_id: Optional[int] = None) -> int:
     """Reclaim SYNCING entries whose worker lease expired after a crash/restart."""
     now = _utcnow_naive()
+    expired = [TallyQueue.status == "SYNCING", TallyQueue.lease_expires_at < now]
+    if distributor_id is not None:
+        expired.append(TallyQueue.distributor_id == distributor_id)
+    # Most polls encounter no expired lease. Avoid taking SQLite's writer lock
+    # on those reads, and repeat the predicate on the update for safe races.
+    if not db.query(TallyQueue.id).filter(*expired).first():
+        return 0
     stmt = (
-        update(TallyQueue)
-        .where(
-            TallyQueue.status == "SYNCING",
-            TallyQueue.lease_expires_at != None,  # noqa: E711
-            TallyQueue.lease_expires_at < now,
-        )
+        update(TallyQueue).where(*expired)
         .values(
             status="PENDING",
             lease_owner=None,
@@ -234,11 +236,8 @@ def recover_stale_tally_leases(db: Session, distributor_id: Optional[int] = None
             version=TallyQueue.version + 1,
         )
     )
-    if distributor_id is not None:
-        stmt = stmt.where(TallyQueue.distributor_id == distributor_id)
     res = db.execute(stmt)
-    if res.rowcount:
-        db.commit()
+    db.commit()
     return int(res.rowcount or 0)
 
 
@@ -307,6 +306,9 @@ def process_tally_queue_item(
     if entry.status == "SYNCED":
         return entry
 
+    db.expunge(entry)
+    db.rollback()
+    original_version = entry.version
     now = _utcnow_naive()
     entry.attempts += 1
 
@@ -355,18 +357,30 @@ def process_tally_queue_item(
         entry.next_retry_at = None
         entry.last_error = f"MAX_RETRIES_EXCEEDED ({entry.attempts}): {entry.last_error or 'Tally unreachable'}"
 
-    entry.lease_owner = None
-    entry.lease_expires_at = None
-    entry.version += 1
+    finalized = db.execute(
+        update(TallyQueue).where(
+            TallyQueue.id == entry.id,
+            TallyQueue.distributor_id == entry.distributor_id,
+            TallyQueue.status == "SYNCING",
+            TallyQueue.lease_owner == worker_id,
+            TallyQueue.version == original_version,
+        ).values(
+            status=entry.status, attempts=entry.attempts, last_error=entry.last_error,
+            next_retry_at=entry.next_retry_at, sync_timestamp=entry.sync_timestamp,
+            tally_voucher_guid=entry.tally_voucher_guid, lease_owner=None, lease_expires_at=None,
+            version=original_version + 1,
+        )
+    )
+    if finalized.rowcount != 1:
+        db.rollback()
+        raise TallyLeaseConflictError(f"Tally queue item {entry_id} no longer has this worker's lease.")
 
     if entry.status == "SYNCED":
-        order = (
-            db.query(Order)
-            .filter(Order.id == entry.order_id, Order.distributor_id == entry.distributor_id)
-            .first()
+        db.execute(
+            update(Order).where(
+                Order.id == entry.order_id, Order.distributor_id == entry.distributor_id, Order.status == "CONFIRMED"
+            ).values(status="SYNCED")
         )
-        if order and order.status == "CONFIRMED":
-            order.status = "SYNCED"
 
     db.add(
         AuditLog(
@@ -378,8 +392,7 @@ def process_tally_queue_item(
         )
     )
     db.commit()
-    db.refresh(entry)
-    return entry
+    return db.get(TallyQueue, entry_id)
 
 
 def reconcile_unknown_tally_item(
@@ -494,6 +507,7 @@ def run_due_tally_retries(
             else:
                 failed += 1
         except TallyLeaseConflictError:
+            db.rollback()
             conflicts += 1
 
     return {

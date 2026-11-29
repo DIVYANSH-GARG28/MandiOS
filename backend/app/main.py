@@ -1,18 +1,75 @@
 import asyncio
 import contextlib
+import logging
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
+import anyio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 from app.core.config import settings, validate_runtime_security
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, checkpoint_sqlite_wal, engine, is_database_busy
 from app.core.security import hash_pin, redact_sensitive
 from app.api.endpoints import auth, voice, orders, inventory, customers, approvals, tally, dashboard, settings as settings_endpoint, onboarding, intake, learning, telemetry
 from app.models.models import Distributor, User, Warehouse
 from app.seed_data import seed_database
 from app.services.tally_service import run_due_tally_retries
+
+logger = logging.getLogger(__name__)
+
+
+def busy_response() -> JSONResponse:
+    return JSONResponse(
+        {"detail": "Service is busy. Retry shortly."},
+        status_code=503,
+        headers={"Retry-After": "1"},
+    )
+
+
+class ApiAdmission:
+    """Bound active requests and asynchronous waiters before entering the worker pool."""
+
+    def __init__(self, app):
+        self.app = app
+        self.slots = anyio.Semaphore(min(settings.API_MAX_IN_FLIGHT, settings.DB_POOL_SIZE))
+        self.waiters = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith(settings.API_V1_STR + "/"):
+            await self.app(scope, receive, send)
+            return
+        try:
+            self.slots.acquire_nowait()
+        except anyio.WouldBlock:
+            if self.waiters >= settings.API_MAX_WAITERS:
+                await busy_response()(scope, receive, send)
+                return
+            self.waiters += 1
+            try:
+                with anyio.fail_after(settings.API_QUEUE_TIMEOUT_SECONDS):
+                    await self.slots.acquire()
+            except TimeoutError:
+                await busy_response()(scope, receive, send)
+                return
+            finally:
+                self.waiters -= 1
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.slots.release()
+
+
+async def _sqlite_checkpoint_loop() -> None:
+    while True:
+        await asyncio.sleep(settings.SQLITE_WAL_CHECKPOINT_SECONDS)
+        try:
+            await anyio.to_thread.run_sync(checkpoint_sqlite_wal)
+        except sqlite3.OperationalError as exc:
+            if (getattr(exc, "sqlite_errorcode", 0) & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                logger.warning("SQLite checkpoint failed: %s", getattr(exc, "sqlite_errorname", type(exc).__name__))
 
 
 def ensure_initial_owner() -> None:
@@ -43,39 +100,44 @@ def ensure_initial_owner() -> None:
         db.close()
 
 
+def _retry_tally_once() -> None:
+    with SessionLocal() as db:
+        run_due_tally_retries(db, worker_id="lifespan-tally-worker")
+
+
 async def _tally_background_retry_loop() -> None:
     poll = max(5, int(settings.TALLY_RETRY_POLL_SECONDS))
     while True:
         await asyncio.sleep(poll)
         if settings.TALLY_SIMULATION_MODE:
             continue
-        db = SessionLocal()
         try:
-            run_due_tally_retries(db, worker_id="lifespan-tally-worker")
-        except Exception:
-            db.rollback()
-        finally:
-            db.close()
+            await anyio.to_thread.run_sync(_retry_tally_once)
+        except Exception as exc:
+            logger.warning("Tally retry sweep failed: %s", type(exc).__name__)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_runtime_security(settings)
-    retry_task: asyncio.Task | None = None
+    background_tasks = []
     if settings.APP_ENV != "test":
         if settings.ALLOW_DEMO_SEED:
             seed_database()
         else:
             ensure_initial_owner()
         if not settings.TALLY_SIMULATION_MODE:
-            retry_task = asyncio.create_task(_tally_background_retry_loop())
+            background_tasks.append(asyncio.create_task(_tally_background_retry_loop()))
+        if engine.dialect.name == "sqlite":
+            background_tasks.append(asyncio.create_task(_sqlite_checkpoint_loop()))
     try:
         yield
     finally:
-        if retry_task is not None:
-            retry_task.cancel()
+        for task in background_tasks:
+            task.cancel()
+        for task in background_tasks:
             with contextlib.suppress(asyncio.CancelledError):
-                await retry_task
+                await task
 
 
 app = FastAPI(
@@ -86,13 +148,24 @@ app = FastAPI(
 )
 
 # Restrict CORS to configured local/trusted origins
+app.add_middleware(ApiAdmission)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["X-Next-Cursor", "X-Total-Count", "Retry-After"],
 )
+
+
+@app.exception_handler(PoolTimeout)
+@app.exception_handler(DBAPIError)
+async def handle_database_error(_request: Request, exc: Exception):
+    if is_database_busy(exc):
+        return busy_response()
+    logger.error("Database operation failed: %s", type(exc).__name__)
+    return JSONResponse({"detail": "Database operation failed."}, status_code=500)
 
 
 @app.exception_handler(Exception)
@@ -119,7 +192,7 @@ app.include_router(telemetry.router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health")
-def health_check():
+async def health_check():
     return {"status": "ok", "app": settings.PROJECT_NAME, "version": settings.VERSION}
 
 

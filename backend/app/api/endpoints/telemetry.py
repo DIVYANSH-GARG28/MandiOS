@@ -1,9 +1,10 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.pagination import PageCursor, PageLimit, page_by_id
 from app.core.security import get_current_user, require_roles
 from app.models.models import IncidentReport, User
 from app.services.telemetry_service import (
@@ -68,7 +69,7 @@ def _serialize_incident(inc: IncidentReport) -> dict:
 def get_pilot_kpis(
     include_demo: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     return compute_pilot_kpis(db, distributor_id=current_user.distributor_id, include_demo=include_demo)
 
@@ -77,7 +78,7 @@ def get_pilot_kpis(
 def record_session_event_endpoint(
     req: SessionEventRecordRequest,
     current_user: User = Depends(require_roles("operator", "owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     ev = upsert_session_event(
         db,
@@ -108,7 +109,7 @@ def export_pilot_telemetry(
     format: str = Query(default="json"),
     include_demo: bool = Query(default=False),
     _user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     fmt = format.strip().lower()
     if fmt == "csv":
@@ -125,25 +126,28 @@ def export_pilot_telemetry(
 
 @router.get("/incidents")
 def list_incidents(
+    response: Response,
+    limit: PageLimit = 50,
+    cursor: PageCursor = None,
     status: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     q = (
         db.query(IncidentReport)
         .filter(IncidentReport.distributor_id == current_user.distributor_id)
-        .order_by(IncidentReport.id.desc())
+
     )
     if status:
         q = q.filter(IncidentReport.status == status.strip().upper())
-    return [_serialize_incident(inc) for inc in q.all()]
+    return [_serialize_incident(inc) for inc in page_by_id(q, response, IncidentReport.id, limit, cursor, descending=True)]
 
 
 @router.post("/incidents")
 def report_incident(
     req: IncidentCreateRequest,
     current_user: User = Depends(require_roles("operator", "owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     try:
         inc = create_incident_report(
@@ -167,7 +171,7 @@ def update_incident_status(
     incident_id: int,
     req: IncidentStatusUpdateRequest,
     actor: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     try:
         inc = update_incident_report_status(

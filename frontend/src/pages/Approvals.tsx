@@ -1,46 +1,24 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { Pagination } from '../components/Pagination';
+import { usePagedCollection } from '../hooks/usePagedCollection';
+import React, { useState } from 'react';
 import {
   ShieldAlert, CheckCircle2,
   AlertTriangle, KeyRound
 } from 'lucide-react';
-import { ApprovalRequest, User } from '../types';
+import { User } from '../types';
 import { fetchApprovals, actionApproval } from '../services/api';
 
 interface ApprovalsProps {
   currentUser: User;
   onRefreshCount: () => void;
+  pendingCount: number;
 }
 
-export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCount }) => {
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCount, pendingCount }) => {
+  const { items: approvals, loading, error: loadError, pagination, reload: loadData } = usePagedCollection(fetchApprovals);
   const [ownerPin, setOwnerPin] = useState<string>('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
-
-  const loadData = useCallback(() => {
-    fetchApprovals()
-      .then(data => {
-        setApprovals(data);
-        setLoading(false);
-      })
-      .catch(err => {
-        setActionError(err?.message || 'Failed to load approval requests');
-        setLoading(false);
-      });
-  }, []);
-
-  useEffect(() => {
-    fetchApprovals()
-      .then(data => {
-        setApprovals(data);
-        setLoading(false);
-      })
-      .catch(err => {
-        setActionError(err?.message || 'Failed to load approval requests');
-        setLoading(false);
-      });
-  }, []);
 
   const handleAction = async (approvalId: number, action: 'APPROVE' | 'REJECT') => {
     setActionError(null);
@@ -70,7 +48,7 @@ export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCoun
             <ShieldAlert className="w-5 h-5 text-amber-500" />
             <h1 className="text-xl font-black text-slate-900">Owner Credit Exception Approvals</h1>
             <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800">
-              {approvals.filter(a => a.status === 'PENDING').length} Pending
+              {pendingCount} Pending
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -99,10 +77,10 @@ export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCoun
         </div>
       )}
 
-      {actionError && (
+      {(actionError || loadError) && (
         <div className="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs font-bold flex items-center space-x-2">
           <AlertTriangle className="w-4 h-4 text-red-600" />
-          <span>{actionError}</span>
+          <span>{actionError || loadError}</span>
         </div>
       )}
 
@@ -199,6 +177,7 @@ export const Approvals: React.FC<ApprovalsProps> = ({ currentUser, onRefreshCoun
           })
         )}
       </div>
+      <Pagination label="Approval pages" {...pagination} />
     </div>
   );
 };

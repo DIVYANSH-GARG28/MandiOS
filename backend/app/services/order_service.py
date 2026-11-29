@@ -16,6 +16,7 @@ from app.models.models import (
     Warehouse,
     ApprovalRequest,
     AuditLog,
+    Distributor,
     User,
 )
 from app.services.policy_service import evaluate_order_risk
@@ -70,20 +71,31 @@ def _compute_payload_hash(
     return hashlib.sha256(encoded).hexdigest()
 
 
+def lock_tenant_order_writes(db: Session, distributor_id: int) -> None:
+    if db.get_bind().dialect.name == "postgresql":
+        # Create, approve and cancel share a lock order before touching stock,
+        # customer credit or the per-tenant number. Other tenants can proceed.
+        db.query(Distributor.id).filter(Distributor.id == distributor_id).with_for_update(key_share=True).one()
+
+
 class OrderService:
     def __init__(self, db: Session, distributor_id: Optional[int] = None):
         self.db = db
         self.distributor_id = distributor_id
 
     def generate_order_number(self, distributor_id: int) -> str:
-        count = self.db.query(Order).filter(Order.distributor_id == distributor_id).count()
-        next_num = count + 1
-        while self.db.query(Order).filter(
-            Order.distributor_id == distributor_id,
-            Order.order_number == f"SO-2026-{next_num:05d}",
-        ).first():
-            next_num += 1
-        return f"SO-2026-{next_num:05d}"
+        while True:
+            next_num = self.db.execute(
+                update(Distributor).where(Distributor.id == distributor_id)
+                .values(next_order_number=Distributor.next_order_number + 1)
+                .returning(Distributor.next_order_number)
+            ).scalar_one() - 1
+            order_number = f"SO-2026-{next_num:05d}"
+            # Demo seed and historical imports can insert explicit numbers.
+            if not self.db.query(Order.id).filter(
+                Order.distributor_id == distributor_id, Order.order_number == order_number,
+            ).first():
+                return order_number
 
     def create_sales_order(
         self,
@@ -114,6 +126,7 @@ class OrderService:
             dist_id = self.distributor_id if self.distributor_id is not None else user.distributor_id
             if user.distributor_id != dist_id:
                 raise ValueError("Cross-distributor user reference rejected.")
+            lock_tenant_order_writes(self.db, dist_id)
 
             customer = self.db.query(Customer).filter(
                 Customer.id == customer_id,
@@ -135,6 +148,14 @@ class OrderService:
             subtotal = Decimal("0.00")
             gst_total = Decimal("0.00")
             processed_items: List[Dict[str, Any]] = []
+            products = {
+                product.id: product
+                for product in self.db.query(Product).filter(
+                    Product.id.in_({item["product_id"] for item in items}),
+                    Product.distributor_id == dist_id,
+                    Product.is_active.is_(True),
+                )
+            }
 
             for it in items:
                 p_id = it["product_id"]
@@ -146,11 +167,7 @@ class OrderService:
                 if raw_qty <= 0 or raw_qty > MAX_ITEM_QTY:
                     raise ValueError(f"Quantity must be between 1 and {MAX_ITEM_QTY}.")
 
-                prod = self.db.query(Product).filter(
-                    Product.id == p_id,
-                    Product.distributor_id == dist_id,
-                    Product.is_active == True,
-                ).first()
+                prod = products.get(p_id)
                 if not prod:
                     raise ValueError(f"Product {p_id} not found in this distributor.")
 
@@ -417,6 +434,9 @@ class OrderService:
             if not user:
                 raise ValueError(f"Active user with ID {user_id} does not exist.")
             dist_id = self.distributor_id if self.distributor_id is not None else user.distributor_id
+            if user.distributor_id != dist_id:
+                raise ValueError("Cross-distributor user reference rejected.")
+            lock_tenant_order_writes(self.db, dist_id)
 
             order = (
                 self.db.query(Order)

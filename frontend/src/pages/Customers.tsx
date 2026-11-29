@@ -1,17 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import { Pagination } from '../components/Pagination';
+import { usePagedCollection } from '../hooks/usePagedCollection';
+import React, { useState, useCallback } from 'react';
 import {
   Search, Phone, MapPin, ArrowUpRight
 } from 'lucide-react';
-import { Customer } from '../types';
 import { fetchCustomers, fetchCustomerHistory, CustomerHistoryResponse } from '../services/api';
 
 export const Customers: React.FC = () => {
-  const [customers, setCustomers] = useState<Customer[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedHistory, setSelectedHistory] = useState<CustomerHistoryResponse | null>(null);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const loadPage = useCallback((cursor: string | null, signal: AbortSignal) =>
+    fetchCustomers(searchTerm, cursor, signal), [searchTerm]);
+  const { items: customers, loading, error: loadError, pagination } = usePagedCollection(loadPage);
 
   const handleOpenHistory = (customerId: number) => {
     if (selectedHistory?.customer_id === customerId) {
@@ -19,6 +21,7 @@ export const Customers: React.FC = () => {
       return;
     }
     setHistoryLoading(true);
+    setHistoryError(null);
     fetchCustomerHistory(customerId)
       .then(data => {
         setSelectedHistory(data);
@@ -26,28 +29,15 @@ export const Customers: React.FC = () => {
       })
       .catch(err => {
         setHistoryLoading(false);
-        setLoadError(err?.message || 'Failed to load customer purchase history');
+        setHistoryError(err?.message || 'Failed to load customer purchase history');
       });
   };
 
-  useEffect(() => {
-    fetchCustomers(searchTerm)
-      .then(data => {
-        setCustomers(data);
-        setLoadError(null);
-        setLoading(false);
-      })
-      .catch(err => {
-        setLoadError(err?.message || 'Failed to load customer accounts');
-        setLoading(false);
-      });
-  }, [searchTerm]);
-
   return (
     <div className="space-y-6">
-      {loadError && (
+      {(loadError || historyError) && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold">
-          {loadError}
+          {loadError || historyError}
         </div>
       )}
       {/* Header */}
@@ -56,7 +46,7 @@ export const Customers: React.FC = () => {
           <div className="flex items-center space-x-2">
             <h1 className="text-xl font-black text-slate-900">Delhi NCR Customer Accounts</h1>
             <span className="text-xs font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800">
-              {customers.length} Verified Dealers
+              {customers.length} on page
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -171,6 +161,8 @@ export const Customers: React.FC = () => {
           })
         )}
       </div>
+
+      <Pagination label="Customer pages" {...pagination} />
 
       {/* Customer Purchase History Drawer */}
       {(historyLoading || selectedHistory) && (

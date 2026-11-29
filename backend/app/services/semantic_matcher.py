@@ -1,7 +1,9 @@
 import hashlib
 import logging
 import re
+from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -15,10 +17,19 @@ _TOKEN_DIM = 512
 _ONNX_SESSION = None
 _ONNX_TOKENIZER = None
 _ONNX_INIT_ATTEMPTED = False
-_CATALOG_CACHE: Dict[Tuple[int, str], Tuple[List[int], np.ndarray]] = {}
+_BATCH_SIZE = 32
+_MAX_SEMANTIC_CANDIDATES = 512
+_CATALOG_CACHE: OrderedDict[Tuple[int, str], Tuple[List[int], np.ndarray]] = OrderedDict()
+_CACHE_LOCK = Lock()
+_EMBEDDER_LOCK = Lock()
 
 
 def _load_onnx_embedder():
+    with _EMBEDDER_LOCK:
+        return _initialize_onnx_embedder()
+
+
+def _initialize_onnx_embedder():
     """
     Lazily load quantized multilingual MiniLM ONNX model + tokenizer into CPU RAM.
     Disabled in APP_ENV=test and falls back seamlessly to local trigram embeddings if offline.
@@ -90,19 +101,22 @@ def embed_texts(texts: List[str]) -> np.ndarray:
     sess, tok = _load_onnx_embedder()
     if sess is not None and tok is not None:
         try:
-            encodings = tok.encode_batch([normalize_text(t or "") for t in texts])
-            input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
-            attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
-            feed: Dict[str, Any] = {"input_ids": input_ids, "attention_mask": attention_mask}
-            input_names = {i.name for i in sess.get_inputs()}
-            if "token_type_ids" in input_names:
-                feed["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
-            outputs = sess.run(None, feed)[0]  # (B, L, H)
-            mask_expanded = np.expand_dims(attention_mask, axis=-1).astype(np.float32)
-            pooled = (outputs * mask_expanded).sum(axis=1) / np.clip(mask_expanded.sum(axis=1), 1e-9, None)
-            norms = np.linalg.norm(pooled, axis=1, keepdims=True)
-            norms = np.where(norms == 0, 1.0, norms)
-            return (pooled / norms).astype(np.float32)
+            batches = []
+            for start in range(0, len(texts), _BATCH_SIZE):
+                encodings = tok.encode_batch([normalize_text(t or "") for t in texts[start : start + _BATCH_SIZE]])
+                input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
+                attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
+                feed: Dict[str, Any] = {"input_ids": input_ids, "attention_mask": attention_mask}
+                input_names = {i.name for i in sess.get_inputs()}
+                if "token_type_ids" in input_names:
+                    feed["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
+                outputs = sess.run(None, feed)[0]  # (B, L, H)
+                mask_expanded = np.expand_dims(attention_mask, axis=-1).astype(np.float32)
+                pooled = (outputs * mask_expanded).sum(axis=1) / np.clip(mask_expanded.sum(axis=1), 1e-9, None)
+                norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+                norms = np.where(norms == 0, 1.0, norms)
+                batches.append((pooled / norms).astype(np.float32))
+            return np.concatenate(batches, axis=0)
         except Exception as exc:
             logger.warning("ONNX inference failed (%s); falling back to trigram vector.", type(exc).__name__)
     return _phonetic_trigram_embed(texts)
@@ -123,25 +137,36 @@ def rank_products_semantically(
     Score candidate products by cosine similarity against normalized Hinglish/English query.
     Caches product matrix per (distributor_id, catalog_digest) in RAM.
     """
-    if not products or not (query_text or "").strip():
+    if not products or len(products) > _MAX_SEMANTIC_CANDIDATES or not (query_text or "").strip():
         return []
 
-    sig_src = "|".join(f"{p.id}:{p.sku}:{p.brand}:{p.model_name}:{p.aliases or ''}" for p in products)
+    sig_src = "|".join(f"{p.id}:{_product_semantic_text(p)}" for p in products)
     catalog_digest = hashlib.sha256(sig_src.encode("utf-8")).hexdigest()[:16]
     cache_key = (distributor_id, catalog_digest)
 
-    cached = _CATALOG_CACHE.get(cache_key)
+    with _CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(cache_key)
+        if cached is not None:
+            _CATALOG_CACHE.move_to_end(cache_key)
     prod_by_id = {p.id: p for p in products}
-    if cached is None or len(cached[0]) != len(products):
-        texts = [_product_semantic_text(p) for p in products]
-        mat = embed_texts(texts)
-        _CATALOG_CACHE.clear() if len(_CATALOG_CACHE) > 32 else None
-        _CATALOG_CACHE[cache_key] = ([p.id for p in products], mat)
-        ids, mat = _CATALOG_CACHE[cache_key]
+    texts = [_product_semantic_text(p) for p in products]
+    if cached is None:
+        ids = [p.id for p in products]
+        vectors = embed_texts([*texts, query_text])
+        mat, q_vec = vectors[:-1], vectors[-1]
+        with _CACHE_LOCK:
+            _CATALOG_CACHE[cache_key] = (ids, mat)
+            if len(_CATALOG_CACHE) > 32:
+                _CATALOG_CACHE.popitem(last=False)
     else:
         ids, mat = cached
+        q_vec = embed_texts([query_text])[0]
+        if mat.shape[1] != len(q_vec):
+            # An inference fallback may change embedding dimensions.
+            vectors = _phonetic_trigram_embed([*texts, query_text])
+            ids = [p.id for p in products]
+            mat, q_vec = vectors[:-1], vectors[-1]
 
-    q_vec = embed_texts([query_text])[0]
     sims = mat @ q_vec
     order = np.argsort(-sims)[:top_k]
 

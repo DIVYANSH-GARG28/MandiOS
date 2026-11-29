@@ -1,14 +1,16 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.core.database import begin_immediate_write, get_db
+from app.core.pagination import PageCursor, PageLimit, page_by_id
 from app.core.security import require_roles, verify_pin
 from app.models.models import ApprovalRequest, Order, User, Customer, AuditLog, Inventory
 from app.schemas.schemas import ApprovalRequestRead, ApprovalActionRequest
 from app.services.policy_service import get_or_create_business_rules
+from app.services.order_service import lock_tenant_order_writes
 from app.services.tally_service import generate_tally_sales_order_xml, enqueue_tally_sync
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
@@ -16,17 +18,25 @@ router = APIRouter(prefix="/approvals", tags=["approvals"])
 
 @router.get("", response_model=List[ApprovalRequestRead])
 def get_approvals(
+    response: Response,
+    limit: PageLimit = 50,
+    cursor: PageCursor = None,
     status: Optional[str] = None,
+    include_count: bool = False,
     current_user: User = Depends(require_roles("owner", "accountant")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
-    query = db.query(ApprovalRequest).filter(
+    query = db.query(ApprovalRequest).options(
+        joinedload(ApprovalRequest.order), joinedload(ApprovalRequest.customer), joinedload(ApprovalRequest.requested_by)
+    ).filter(
         ApprovalRequest.distributor_id == current_user.distributor_id
-    ).order_by(ApprovalRequest.id.desc())
+    )
     if status:
         query = query.filter(ApprovalRequest.status == status)
 
-    approvals = query.all()
+    if include_count:
+        response.headers["X-Total-Count"] = str(query.count())
+    approvals = page_by_id(query, response, ApprovalRequest.id, limit, cursor, descending=True)
     results = []
     for a in approvals:
         results.append(ApprovalRequestRead(
@@ -53,7 +63,7 @@ def get_approvals(
 def process_approval_action(
     req: ApprovalActionRequest,
     owner: User = Depends(require_roles("owner")),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db, scope="function"),
 ):
     if req.action not in ("APPROVE", "REJECT"):
         raise HTTPException(status_code=400, detail="Invalid action. Must be APPROVE or REJECT.")
@@ -63,6 +73,7 @@ def process_approval_action(
         raise HTTPException(status_code=401, detail="Invalid Owner Authorization PIN")
 
     begin_immediate_write(db)
+    lock_tenant_order_writes(db, owner.distributor_id)
 
     approval = db.query(ApprovalRequest).filter(
         ApprovalRequest.id == req.approval_id,

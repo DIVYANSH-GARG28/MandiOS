@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { Pagination } from '../components/Pagination';
+import { usePagedCollection } from '../hooks/usePagedCollection';
+import React, { useState, useCallback } from 'react';
 import {
   Search, Eye, RefreshCw, X, History, AlertTriangle
 } from 'lucide-react';
-import { IncidentReport, Order, User } from '../types';
+import { Order, User } from '../types';
 import { fetchOrders, cancelOrder, fetchAuditLogs, fetchIncidents, createIncident, updateIncidentStatus } from '../services/api';
 
 interface OrdersProps {
@@ -11,55 +13,25 @@ interface OrdersProps {
 }
 
 export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) => {
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
-  const [incidents, setIncidents] = useState<IncidentReport[]>([]);
   const [incidentTitle, setIncidentTitle] = useState<string>('');
   const [incidentDesc, setIncidentDesc] = useState<string>('');
   const [incidentCategory, setIncidentCategory] = useState<string>('WRONG_SKU');
   const [incidentOrderId, setIncidentOrderId] = useState<string>('');
   const [incidentMsg, setIncidentMsg] = useState<string | null>(null);
 
-  const loadOrders = useCallback(() => {
-    fetchOrders(statusFilter === 'ALL' ? undefined : statusFilter)
-      .then(data => {
-        setOrders(data);
-        setCancelError(null);
-        setLoading(false);
-      })
-      .catch(err => {
-        setCancelError(err?.message || 'Failed to load orders');
-        setLoading(false);
-      });
-  }, [statusFilter]);
-
-  const loadIncidents = useCallback(() => {
-    fetchIncidents()
-      .then(rows => setIncidents(rows))
-      .catch(err => setIncidentMsg(err?.message || 'Failed to load incidents'));
-  }, []);
-
-  useEffect(() => {
-    fetchOrders(statusFilter === 'ALL' ? undefined : statusFilter)
-      .then(data => {
-        setOrders(data);
-        setCancelError(null);
-        setLoading(false);
-      })
-      .catch(err => {
-        setCancelError(err?.message || 'Failed to load orders');
-        setLoading(false);
-      });
-    fetchIncidents()
-      .then(rows => setIncidents(rows))
-      .catch(() => {});
-  }, [statusFilter]);
+  const orderPage = useCallback((cursor: string | null, signal: AbortSignal) => fetchOrders({
+    status: statusFilter === 'ALL' ? undefined : statusFilter,
+    search: searchTerm,
+  }, cursor, signal), [statusFilter, searchTerm]);
+  const { items: orders, loading, error: loadError, pagination, reload: loadOrders } = usePagedCollection(orderPage);
+  const { items: incidents, error: incidentError, pagination: incidentPagination, reload: loadIncidents, restart: firstIncidents } =
+    usePagedCollection(fetchIncidents);
 
   const handleReportIncident = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,7 +52,7 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
       setIncidentDesc('');
       setIncidentOrderId('');
       setIncidentMsg('Incident logged to immutable audit trail.');
-      loadIncidents();
+      firstIncidents();
     } catch (err: any) {
       setIncidentMsg(err.message || 'Failed to log incident');
     }
@@ -117,11 +89,6 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
     }
   };
 
-  const filteredOrders = orders.filter(o =>
-    o.order_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    o.customer_name.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
@@ -130,7 +97,7 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
           <div className="flex items-center space-x-2">
             <h1 className="text-xl font-black text-slate-900">Sales Orders Register</h1>
             <span className="text-xs font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800">
-              {filteredOrders.length} Orders
+              {orders.length} on page
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -186,9 +153,9 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
         />
       </div>
 
-      {cancelError && !selectedOrder && (
+      {(loadError || cancelError) && !selectedOrder && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold">
-          {cancelError}
+          {loadError || cancelError}
         </div>
       )}
 
@@ -196,10 +163,10 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
       <div className="md:hidden space-y-3">
         {loading ? (
           <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-400">Loading orders...</div>
-        ) : filteredOrders.length === 0 ? (
+        ) : orders.length === 0 ? (
           <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-400">No matching orders found.</div>
         ) : (
-          filteredOrders.map(o => (
+          orders.map(o => (
             <div key={o.id} className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-2 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-black text-slate-900 font-mono">{o.order_number}</span>
@@ -241,12 +208,12 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-slate-400">Loading orders...</td>
                 </tr>
-              ) : filteredOrders.length === 0 ? (
+              ) : orders.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-10 text-center text-slate-400">No matching orders found.</td>
                 </tr>
               ) : (
-                filteredOrders.map(o => (
+                orders.map(o => (
                   <tr key={o.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-3.5 px-4 font-bold text-slate-900 font-mono">
                       {o.order_number}
@@ -306,6 +273,8 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
       </div>
 
       {/* Order Details Drawer / Modal */}
+      <Pagination label="Order pages" {...pagination} />
+
       {selectedOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
@@ -518,7 +487,7 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
 
         {incidents.length > 0 && (
           <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden text-xs">
-            {incidents.slice(0, 8).map(inc => (
+            {incidents.map(inc => (
               <div key={inc.id} className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white">
                 <div>
                   <div className="font-bold text-slate-900">
@@ -560,6 +529,8 @@ export const Orders: React.FC<OrdersProps> = ({ currentUser, onOrdersUpdated }) 
             ))}
           </div>
         )}
+        {incidentError && <p className="text-xs text-red-700" role="alert">{incidentError}</p>}
+        <Pagination label="Incident pages" {...incidentPagination} />
       </div>
     </div>
   );

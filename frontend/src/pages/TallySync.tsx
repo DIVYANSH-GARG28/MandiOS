@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { Pagination } from '../components/Pagination';
+import { usePagedCollection } from '../hooks/usePagedCollection';
+import React, { useState, useCallback } from 'react';
 import {
   RefreshCw, Code, Play,
   Copy, Check, FileCode, Server
 } from 'lucide-react';
-import { TallyQueueItem } from '../types';
 import {
   fetchTallyQueue,
   syncTallyEntry,
@@ -11,45 +12,30 @@ import {
   reconcileUnknownTallyItem,
   retryDueTallyEntries,
   downloadTallyXml,
+  fetchTallyXml,
+  type TallyReconciliation,
 } from '../services/api';
 
 export const TallySync: React.FC = () => {
-  const [queue, setQueue] = useState<TallyQueueItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const { items: queue, loading, error: queueError, pagination, reload: reloadQueue } = usePagedCollection(fetchTallyQueue);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [retrySummary, setRetrySummary] = useState<string | null>(null);
   const [selectedXml, setSelectedXml] = useState<string | null>(null);
   const [simulateFailure, setSimulateFailure] = useState<boolean>(false);
   const [syncingId, setSyncingId] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
-  const [reconciliation, setReconciliation] = useState<any>(null);
-
-  const loadData = useCallback(() => {
-    Promise.all([fetchTallyQueue(), fetchTallyReconciliation()])
-      .then(([qData, rData]) => {
-        setQueue(qData);
-        setReconciliation(rData);
-        setSyncError(null);
-        setLoading(false);
-      })
-      .catch(err => {
-        setSyncError(err?.message || 'Failed to load Tally queue');
-        setLoading(false);
-      });
+  const [reconciliation, setReconciliation] = useState<TallyReconciliation | null>(null);
+  const loadReconciliation = useCallback(async (cursor: string | null, signal: AbortSignal) => {
+    const result = await fetchTallyReconciliation(cursor, signal);
+    if (!signal.aborted) setReconciliation(result.summary);
+    return result;
   }, []);
-
-  useEffect(() => {
-    Promise.all([fetchTallyQueue(), fetchTallyReconciliation()])
-      .then(([qData, rData]) => {
-        setQueue(qData);
-        setReconciliation(rData);
-        setLoading(false);
-      })
-      .catch(err => {
-        setSyncError(err?.message || 'Failed to load Tally queue');
-        setLoading(false);
-      });
-  }, []);
+  const { items: discrepancies, error: reconcileError, pagination: discrepancyPages, reload: reloadReconciliation } =
+    usePagedCollection(loadReconciliation);
+  const loadData = () => {
+    reloadQueue();
+    reloadReconciliation();
+  };
 
   const handleSyncItem = async (queueId: number) => {
     setSyncingId(queueId);
@@ -71,6 +57,16 @@ export const TallySync: React.FC = () => {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const inspectXml = async (queueId: number) => {
+    setSyncError(null);
+    try {
+      const response = await fetchTallyXml(queueId);
+      setSelectedXml(await response.text());
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : 'Failed to load Tally XML');
+    }
+  };
+
   const handleRetryDue = async () => {
     setSyncError(null);
     setRetrySummary(null);
@@ -90,10 +86,10 @@ export const TallySync: React.FC = () => {
           {retrySummary}
         </div>
       )}
-      {syncError && (
+      {(syncError || queueError || reconcileError) && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold flex items-center justify-between">
-          <span>{syncError}</span>
-          <button type="button" onClick={loadData} className="underline ml-3">Retry</button>
+          <span>{syncError || queueError || reconcileError}</span>
+          <button type="button" onClick={() => { setSyncError(null); loadData(); }} className="underline ml-3">Retry</button>
         </div>
       )}
       {/* Simulation Banner */}
@@ -152,12 +148,13 @@ export const TallySync: React.FC = () => {
             <span className="text-blue-600 font-bold block uppercase text-[10px]">Sync Health</span>
             <span className="text-xl font-black text-blue-700 mt-1 block">{reconciliation.sync_health_percentage}%</span>
           </div>
-          {Array.isArray(reconciliation.discrepancies) && reconciliation.discrepancies.length > 0 && (
+          {(discrepancies.length > 0 || discrepancyPages.previous) && (
             <div className="col-span-2 sm:col-span-4 bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
-              <strong className="font-bold">Reconciliation Discrepancies ({reconciliation.discrepancies.length}): </strong>
-              {reconciliation.discrepancies.map((d: any, i: number) => (
+              <strong className="font-bold">Reconciliation Discrepancies </strong>
+              {discrepancies.map((d, i) => (
                 <span key={i} className="mr-3 font-mono text-[11px]">{d.order_number}: {d.issue}</span>
               ))}
+              <Pagination label="Reconciliation pages" {...discrepancyPages} />
             </div>
           )}
         </div>
@@ -220,7 +217,7 @@ export const TallySync: React.FC = () => {
                     </td>
                     <td className="py-3 px-4 text-right space-x-2">
                       <button
-                        onClick={() => setSelectedXml(item.tally_xml)}
+                        onClick={() => inspectXml(item.id)}
                         className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold inline-flex items-center space-x-1"
                       >
                         <Code className="w-3 h-3" />
@@ -268,6 +265,8 @@ export const TallySync: React.FC = () => {
       </div>
 
       {/* XML Viewer Modal */}
+      <Pagination label="Tally queue pages" {...pagination} />
+
       {selectedXml && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden">

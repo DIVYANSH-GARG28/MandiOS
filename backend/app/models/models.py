@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import (
-    Column, Integer, String, Text, Boolean, Numeric, DateTime, ForeignKey, UniqueConstraint, CheckConstraint
+    BigInteger, Column, Index, Integer, String, Text, Boolean, Numeric, DateTime, ForeignKey, UniqueConstraint, CheckConstraint
 )
 from sqlalchemy.orm import relationship
 from app.core.database import Base
@@ -22,6 +22,7 @@ class Distributor(Base):
     gstin = Column(String(20), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=utcnow)
+    next_order_number = Column(BigInteger, nullable=False, server_default="1")
 
 
 class User(Base):
@@ -77,6 +78,7 @@ class Warehouse(Base):
 class Customer(Base):
     __tablename__ = "customers"
     __table_args__ = (
+        Index("ix_customers_tenant_active_name_id", "distributor_id", "is_active", "name", "id"),
         UniqueConstraint("distributor_id", "code", name="uq_distributor_customer_code"),
     )
 
@@ -104,6 +106,8 @@ class Customer(Base):
 class Product(Base):
     __tablename__ = "products"
     __table_args__ = (
+        Index("ix_products_tenant_active_id", "distributor_id", "is_active", "id"),
+        Index("ix_products_tenant_active_watts", "distributor_id", "is_active", "wattage"),
         UniqueConstraint("distributor_id", "sku", name="uq_distributor_product_sku"),
     )
 
@@ -130,6 +134,7 @@ class Product(Base):
 class Inventory(Base):
     __tablename__ = "inventory"
     __table_args__ = (
+        Index("ix_inventory_tenant_warehouse_id", "distributor_id", "warehouse_id", "id"),
         UniqueConstraint("warehouse_id", "product_id", name="uq_warehouse_product"),
         CheckConstraint("on_hand >= 0", name="ck_inventory_on_hand_nonneg"),
         CheckConstraint("reserved >= 0", name="ck_inventory_reserved_nonneg"),
@@ -164,6 +169,9 @@ class Inventory(Base):
 class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
+        Index("ix_orders_tenant_status_id", "distributor_id", "status", "id"),
+        Index("ix_orders_tenant_customer_id", "distributor_id", "customer_id", "id"),
+        Index("ix_orders_tenant_warehouse_id", "distributor_id", "warehouse_id", "id"),
         UniqueConstraint("distributor_id", "order_number", name="uq_distributor_order_number"),
         UniqueConstraint("distributor_id", "idempotency_key", name="uq_distributor_idempotency_key"),
     )
@@ -198,6 +206,9 @@ class Order(Base):
 
 class OrderItem(Base):
     __tablename__ = "order_items"
+    __table_args__ = (
+        Index("ix_order_items_order_product", "order_id", "product_id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
@@ -216,6 +227,9 @@ class OrderItem(Base):
 
 class ApprovalRequest(Base):
     __tablename__ = "approval_requests"
+    __table_args__ = (
+        Index("ix_approvals_tenant_status_id", "distributor_id", "status", "id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
@@ -246,6 +260,8 @@ class ApprovalRequest(Base):
 class TallyQueue(Base):
     __tablename__ = "tally_queue"
     __table_args__ = (
+        Index("ix_tally_tenant_status_id", "distributor_id", "status", "id"),
+        Index("ix_tally_expired_lease", "status", "lease_expires_at"),
         UniqueConstraint("order_id", name="uq_tally_queue_order_id"),
     )
 
@@ -284,6 +300,9 @@ class AuditLog(Base):
 
 class OrderDraftRecord(Base):
     __tablename__ = "order_drafts"
+    __table_args__ = (
+        Index("ix_drafts_tenant_user_status", "distributor_id", "user_id", "status", "updated_at"),
+    )
 
     id = Column(String(36), primary_key=True, index=True)
     distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
@@ -383,6 +402,10 @@ class WhatsAppActionToken(Base):
 
 class OrderSessionEvent(Base):
     __tablename__ = "order_session_events"
+    __table_args__ = (
+        Index("ix_events_tenant_draft", "distributor_id", "draft_id"),
+        Index("ix_events_tenant_order", "distributor_id", "order_id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)

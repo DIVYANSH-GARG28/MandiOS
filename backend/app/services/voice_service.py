@@ -14,7 +14,7 @@ from app.schemas.schemas import (
     VoiceProcessRequest,
     VoiceProcessResponse,
 )
-from app.services.catalog_matcher import CatalogMatcher
+from app.services.catalog_matcher import CatalogMatcher, PRODUCT_CLARIFICATION_REASONS
 from app.services.learning_service import lookup_active_learned_alias
 from app.services.policy_service import evaluate_order_risk
 from app.services.nlp_parser import (
@@ -500,7 +500,11 @@ class VoiceService:
 
         brand_name = prod_cands[0]["brand"]
         w = prod_cands[0]["wattage"]
-        speech = f"{brand_name} {w}W mein Warm White chahiye ya Cool White?"
+        speech = (
+            "Kaunsa exact SKU ya model chahiye? Catalog se select karein."
+            if reason == "PRODUCT_AMBIGUOUS"
+            else f"{brand_name} {w}W mein Warm White chahiye ya Cool White?"
+        )
         options = [
             ClarificationOption(
                 field="product",
@@ -713,8 +717,12 @@ class VoiceService:
                     ],
                 )
             return VoiceProcessResponse(
-                step="FAILED",
-                speech_response="Yeh product catalog mein nahi mila. Kripya SKU ya sahi naam boliye.",
+                step="CLARIFICATION" if reason in PRODUCT_CLARIFICATION_REASONS else "FAILED",
+                speech_response=(
+                    "Stock check ke liye brand, wattage, rang ya exact SKU batayein."
+                    if reason in PRODUCT_CLARIFICATION_REASONS
+                    else "Yeh product catalog mein nahi mila. Kripya SKU ya sahi naam boliye."
+                ),
                 transcript=raw_text,
                 normalized_text=normalized,
                 intent=intent,
@@ -940,7 +948,7 @@ class VoiceService:
                             draft=draft,
                         )
                     return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
-                if reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
+                if reason in PRODUCT_CLARIFICATION_REASONS and prod_cands:
                     pending_item.brand = brand_ans
                     pending_item.wattage = wattage_ans
                     pending_item.category = category_ans
@@ -1046,11 +1054,12 @@ class VoiceService:
                             new_qty, new_unit = q_rep, u_rep
                     draft.items[target_idx] = self.build_resolved_item(replacement_prod, new_qty, new_unit)
                     return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
-                if rep_reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and rep_cands:
+                if rep_reason in PRODUCT_CLARIFICATION_REASONS and rep_cands:
                     draft.items[target_idx] = OrderDraftItem(
                         brand=rep_brand,
-                        category=rep_cat or rep_cands[0].get("category"),
+                        category=rep_cat or rep_cands[0].get("category_hint", rep_cands[0]["category"]),
                         wattage=rep_watt,
+                        color_cct=rep_color,
                         quantity=target_it.quantity,
                         pack_units=target_it.pack_units or "PCS",
                         cartons=target_it.cartons,
@@ -1166,15 +1175,16 @@ class VoiceService:
                     ).first()
                     reason = "DRAFT_CONTEXT_MATCH"
 
-            if reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
+            if reason in PRODUCT_CLARIFICATION_REASONS and prod_cands:
                 item_idx = len(new_items)
                 clarification_speech, pending_clarifications = self.build_product_clarification(
                     reason, prod_cands, item_idx
                 )
                 new_items.append(OrderDraftItem(
                     brand=c_brand,
-                    category=c_cat or prod_cands[0].get("category"),
+                    category=c_cat or prod_cands[0].get("category_hint", prod_cands[0]["category"]),
                     wattage=c_watt,
+                    color_cct=c_color,
                     quantity=int(c_qty) if c_qty is not None and float(c_qty).is_integer() else 0,
                     pack_units=c_unit,
                     cartons=float(c_qty) if (c_qty is not None and c_unit == "CARTON") else None,

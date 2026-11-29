@@ -1,10 +1,12 @@
+import { Pagination } from '../components/Pagination';
+import { usePagedCollection } from '../hooks/usePagedCollection';
 import React, { useState, useEffect } from 'react';
 import {
   Building2, Users, KeyRound, Mic, Volume2,
   Server, CheckCircle2, AlertTriangle, Upload, Download,
   Trash2, Sparkles, Lock
 } from 'lucide-react';
-import { Warehouse, User, BusinessRule, LearnedAlias } from '../types';
+import { Warehouse, User, BusinessRule } from '../types';
 import { speechManager } from '../services/speech';
 import {
   loginUser,
@@ -48,7 +50,7 @@ export const Settings: React.FC<SettingsProps> = ({
   const [rules, setRules] = useState<BusinessRule | null>(null);
   const [rulesStatus, setRulesStatus] = useState<string | null>(null);
   const [rulesError, setRulesError] = useState<string | null>(null);
-  const [aliases, setAliases] = useState<LearnedAlias[]>([]);
+  const { items: aliases, error: aliasesLoadError, pagination: aliasPages, reload: loadAliases, restart: firstAliases } = usePagedCollection(fetchLearnedAliases);
   const [aliasPhrase, setAliasPhrase] = useState('');
   const [aliasEntityId, setAliasEntityId] = useState('');
   const [aliasEntityType, setAliasEntityType] = useState<'PRODUCT' | 'CUSTOMER'>('PRODUCT');
@@ -63,15 +65,8 @@ export const Settings: React.FC<SettingsProps> = ({
       .catch(() => {});
   };
 
-  const loadAliases = () => {
-    fetchLearnedAliases()
-      .then(rows => setAliases(rows))
-      .catch(() => {});
-  };
-
   useEffect(() => {
     loadOnboardingStatus();
-    loadAliases();
     fetchBusinessRules()
       .then(r => setRules(r))
       .catch(() => {});
@@ -94,7 +89,7 @@ export const Settings: React.FC<SettingsProps> = ({
       });
       setAliasPhrase('');
       setAliasEntityId('');
-      loadAliases();
+      firstAliases();
     } catch (err: any) {
       setAliasError(err.message || 'Failed to add alias');
     }
@@ -607,13 +602,13 @@ export const Settings: React.FC<SettingsProps> = ({
             </p>
           </div>
           <span className="text-xs font-bold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
-            {aliases.filter(a => a.status === 'ACTIVE').length} Active
+            {aliases.filter(a => a.status === 'ACTIVE').length} Active on page
           </span>
         </div>
 
-        {aliasError && (
+        {(aliasError || aliasesLoadError) && (
           <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-            {aliasError}
+            {aliasError || aliasesLoadError}
           </div>
         )}
 
@@ -650,7 +645,7 @@ export const Settings: React.FC<SettingsProps> = ({
 
         {aliases.length > 0 ? (
           <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden">
-            {aliases.slice(0, 12).map((alias) => (
+            {aliases.map((alias) => (
               <div key={alias.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs bg-white">
                 <div className="min-w-0">
                   <div className="font-bold text-slate-800 truncate">
@@ -689,6 +684,7 @@ export const Settings: React.FC<SettingsProps> = ({
         ) : (
           <p className="text-xs text-slate-400">No learned aliases recorded yet.</p>
         )}
+        <Pagination label="Alias pages" {...aliasPages} />
       </div>
     </div>
   );

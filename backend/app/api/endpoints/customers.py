@@ -1,9 +1,10 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import and_, func, or_
+from sqlalchemy.orm import Session, aliased
 
 from app.core.database import get_db
+from app.core.pagination import PageCursor, PageLimit, bounded_rows
 from app.core.security import get_current_user
 from app.models.models import Customer, Order, OrderItem, Product, User
 from app.schemas.schemas import CustomerRead
@@ -12,18 +13,33 @@ router = APIRouter(prefix="/customers", tags=["customers"])
 
 
 @router.get("", response_model=List[CustomerRead])
-def get_customers(search: Optional[str] = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_customers(
+    response: Response,
+    search: Optional[str] = Query(None, max_length=150),
+    limit: PageLimit = 50,
+    cursor: PageCursor = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db, scope="function"),
+):
     query = db.query(Customer).filter(
         Customer.distributor_id == current_user.distributor_id,
-        Customer.is_active == True,
+        Customer.is_active.is_(True),
     )
-    if search:
-        query = query.filter(Customer.name.ilike(f"%{search}%"))
-    return query.order_by(Customer.name.asc()).all()
+    if search and (term := search.strip()):
+        query = query.filter(or_(
+            Customer.name.icontains(term, autoescape=True), Customer.city.icontains(term, autoescape=True),
+            Customer.phone.icontains(term, autoescape=True),
+        ))
+    if cursor is not None:
+        anchor = aliased(Customer)
+        query = query.join(anchor, and_(anchor.id == cursor, anchor.distributor_id == current_user.distributor_id)).filter(
+            or_(Customer.name > anchor.name, and_(Customer.name == anchor.name, Customer.id > anchor.id))
+        )
+    return bounded_rows(query.order_by(Customer.name, Customer.id), response, limit, lambda row: row.id)
 
 
 @router.get("/{id}", response_model=CustomerRead)
-def get_customer(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_customer(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")):
     cust = db.query(Customer).filter(
         Customer.id == id,
         Customer.distributor_id == current_user.distributor_id,
@@ -34,7 +50,7 @@ def get_customer(id: int, current_user: User = Depends(get_current_user), db: Se
 
 
 @router.get("/{id}/history")
-def get_customer_history(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_customer_history(id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db, scope="function")):
     did = current_user.distributor_id
     cust = db.query(Customer).filter(
         Customer.id == id,
@@ -43,16 +59,18 @@ def get_customer_history(id: int, current_user: User = Depends(get_current_user)
     if not cust:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    orders = (
-        db.query(Order)
-        .filter(
-            Order.distributor_id == did,
-            Order.customer_id == id,
-            Order.status != "CANCELLED",
-        )
-        .order_by(Order.id.desc())
-        .all()
+    active_orders = (
+        Order.distributor_id == did, Order.customer_id == id, Order.status != "CANCELLED",
     )
+    order_count, total_spend = db.query(func.count(Order.id), func.coalesce(func.sum(Order.total_amount), 0)).filter(
+        *active_orders
+    ).one()
+    recent = db.query(Order.id, Order.order_number, Order.status, Order.total_amount, Order.created_at).filter(
+        *active_orders
+    ).order_by(Order.id.desc()).limit(5).subquery()
+    orders = db.query(recent, func.count(OrderItem.id).label("item_count")).outerjoin(
+        OrderItem, OrderItem.order_id == recent.c.id
+    ).group_by(*recent.c).order_by(recent.c.id.desc()).all()
 
     top_rows = (
         db.query(
@@ -74,6 +92,7 @@ def get_customer_history(id: int, current_user: User = Depends(get_current_user)
             Order.distributor_id == did,
             Order.customer_id == id,
             Order.status != "CANCELLED",
+            Product.distributor_id == did,
         )
         .group_by(Product.id)
         .order_by(func.sum(OrderItem.quantity).desc())
@@ -84,8 +103,8 @@ def get_customer_history(id: int, current_user: User = Depends(get_current_user)
     return {
         "customer_id": cust.id,
         "customer_name": cust.name,
-        "total_orders": len(orders),
-        "total_spend": float(sum(o.total_amount for o in orders)),
+        "total_orders": order_count,
+        "total_spend": float(total_spend),
         "frequent_skus": [
             {
                 "product_id": r.id,
@@ -109,8 +128,8 @@ def get_customer_history(id: int, current_user: User = Depends(get_current_user)
                 "status": o.status,
                 "total_amount": float(o.total_amount),
                 "created_at": o.created_at.isoformat() if o.created_at else None,
-                "item_count": len(o.items),
+                "item_count": o.item_count,
             }
-            for o in orders[:5]
+            for o in orders
         ],
     }
