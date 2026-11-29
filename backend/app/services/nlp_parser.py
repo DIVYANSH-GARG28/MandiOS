@@ -1,4 +1,6 @@
 import re
+import unicodedata
+from collections.abc import Iterable
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 QuantityValue = Union[int, float]
@@ -61,6 +63,43 @@ HINDI_NUMBER_WORDS: Dict[str, QuantityValue] = {
     "sadhe paanch": 5.5,
 }
 
+# Canonical Hindi cardinals, including compounds that should survive normalization.
+_HINDI_CARDINALS = (
+    "शून्य एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस "
+    "बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस "
+    "छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास "
+    "पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ "
+    "छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी अस्सी "
+    "इक्यासी बयासी तिरासी चौरासी पचासी छियासी सतासी अट्ठासी नवासी नब्बे इक्यानवे बानवे तिरानवे चौरानवे पंचानवे "
+    "छियानवे सत्तानवे अट्ठानवे निन्यानवे"
+).split()
+_HINDI_NUMERALS = {unicodedata.normalize("NFC", word): str(i) for i, word in enumerate(_HINDI_CARDINALS) if i != 2}
+_HINDI_NUMERALS.update({
+    "पांच": "5", "पन्द्रह": "15", "सताईस": "27", "उनतीस": "29", "इकत्तीस": "31", "पैन्तीस": "35",
+    "अठ्ठाईस": "28", "छियालीस": "46", "पचहत्तर": "75", "पचानवे": "95", "पचान्वे": "95", "निन्यानवे": "99",
+    "सवा सौ": "125", "डेढ़ सौ": "150", "ढाई सौ": "250",
+})
+HINDI_NUMBER_WORDS.update({
+    "unnis": 19, "unis": 19, "ikkees": 21, "ikkis": 21, "chaubees": 24, "sattais": 27,
+    "untees": 29, "iktees": 31, "ikattis": 31, "battees": 32, "adtees": 38, "chaalis": 40,
+    "iktaalis": 41, "taintaalis": 43, "chhiyaalis": 46, "chiyalis": 46, "saintaalis": 47,
+    "adtaalis": 48, "tirpan": 53, "chhappan": 56, "iksath": 61, "baasath": 62,
+    "sadsath": 67, "bahattar": 72, "tihattar": 73, "bayaasi": 82, "chauranve": 94,
+    "dedh so": 150, "dhai so": 250,
+})
+_ENGLISH_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_ENGLISH_ONES = "one two three four five six seven eight nine".split()
+HINDI_NUMBER_WORDS.update({
+    f"{tens} {ones}": 10 * tens_value + ones_value
+    for tens_value, tens in enumerate(_ENGLISH_TENS, 2)
+    for ones_value, ones in enumerate(_ENGLISH_ONES, 1)
+})
+_TECHNICAL_NUMBER = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|[a-z]+)\s*(?:wattages?|watts?|w|wat|vat|vaat|vaatkul|vatkul|vaath|vath|waat|wad|ward|k|mm|ft|feet|inch|mtr|meter)\b"
+)
+_REPLACEMENT_SEPARATOR = re.compile(r"\b(?:ki jagah|ke jagah|hata ke|hata kar|with)\b")
+
+
 UNIT_KEYWORDS = {
     "piece": "PCS",
     "pieces": "PCS",
@@ -96,6 +135,13 @@ CATEGORY_ALIASES = {
 DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
 DEVANAGARI_WORD_MAP = {
+    "गुप्ता लाइट हाउस": "gupta light house",
+    "लाइट हाउस": "light house",
+    "रमेश": "ramesh",
+    "के": "ke",
+    "का": "ka",
+    "को": "ko",
+    "चाहिए": "chahiye",
     "शर्मा": "sharma",
     "ट्रेडर्स": "traders",
     "इलेक्ट्रिकल्स": "electricals",
@@ -119,7 +165,6 @@ DEVANAGARI_WORD_MAP = {
     "पीसेज": "pieces",
     "कार्टन": "carton",
     "पेटी": "peti",
-    "पचास": "pachaas",
     "सौ": "sau",
     "सवा": "sawa",
     "पौने": "paune",
@@ -131,6 +176,11 @@ DEVANAGARI_WORD_MAP = {
     "डेढ़": "dedh",
     "दो": "do",
     "बदल": "badal",
+    "जोड़": "jod",
+    "डाल": "daal",
+    "निकाल": "nikal",
+    "सिर्फ": "sirf",
+    "मात्रा": "quantity",
     "हटा": "hata",
     "भेज": "bhej",
     "दोबारा": "dobara",
@@ -139,6 +189,13 @@ DEVANAGARI_WORD_MAP = {
     "कूल": "cool",
     "वॉर्म": "warm",
     "व्हाइट": "white",
+    "व्हाईट": "white",
+    "वाइट": "white",
+    "पेनल": "panel",
+    "बैटर्न": "batten",
+    "चाहिये": "chahiye",
+    "दीजिए": "do",
+    "दीजिये": "do",
     "सफेद": "safed",
     "पीला": "peela",
     "और": "aur",
@@ -155,8 +212,10 @@ DEVANAGARI_WORD_MAP = {
 PHONETIC_REPLACEMENTS = {
     "pilips": "philips",
     "philip": "philips",
+    "phillips": "philips",
     "fillips": "philips",
     "havels": "havells",
+    "havils": "havells",
     "havel": "havells",
     "hevels": "havells",
     "siskaa": "syska",
@@ -164,6 +223,13 @@ PHONETIC_REPLACEMENTS = {
     "krompton": "crompton",
     "wott": "watt",
     "vaat": "watt",
+    "vaatkul": "watt cool",
+    "vatkul": "watt cool",
+    "vaath": "watt",
+    "vath": "watt",
+    "waat": "watt",
+    "athara": "18",
+    "pandra": "pandrah",
     "bavana": "bawana",
     "bhayana": "bawana",
     "bhagirat": "bhagirath",
@@ -187,14 +253,21 @@ PHONETIC_REPLACEMENTS = {
 }
 
 
+_DEVANAGARI_TERMS = dict(sorted(
+    {**_HINDI_NUMERALS, **{unicodedata.normalize("NFC", k): v for k, v in DEVANAGARI_WORD_MAP.items()}}.items(),
+    key=lambda pair: -len(pair[0]),
+))
+_DEVANAGARI_RE = re.compile(r"(?<![\u0900-\u097f])(?:" + "|".join(map(re.escape, _DEVANAGARI_TERMS)) + r")(?![\u0900-\u097f])")
+
+
 def normalize_text(text: str) -> str:
     """Clean and normalize transcript for Hindi Devanagari, Hinglish, and regional NCR accents."""
-    t = text.translate(DEVANAGARI_DIGITS).lower().strip()
-    for dev, lat in sorted(DEVANAGARI_WORD_MAP.items(), key=lambda kv: -len(kv[0])):
-        if dev in t:
-            t = t.replace(dev, f" {lat} ")
-    # Separate attached digits before multi-letter words (e.g. "120Syska", "10Kartons") while preserving "18W", "SO-2026-00001", ordinals
-    t = re.sub(r"\b(\d+)(?!(?:st|nd|rd|th)\b)([a-z]{3,})\b", r"\1 \2", t)
+    t = unicodedata.normalize("NFC", text).translate(DEVANAGARI_DIGITS).lower().strip()
+    t = _DEVANAGARI_RE.sub(lambda match: f" {_DEVANAGARI_TERMS[match[0]]} ", t)
+    t = re.sub(r"\b(\d+(?:\.\d+)?\s*w)(?=(?:panel|batten|bulb|flood|led)\b)", r"\1 ", t)
+    t = re.sub(r"\b(\d+(?:\.\d+)?)(?!(?:st|nd|rd|th)\b)([a-z]{2,})\b", r"\1 \2", t)
+    t = re.sub(r"\b(?:co|ko|ka|ke|se)-(?=[a-z0-9]+\b)", "ko ", t)
+    t = re.sub(r"\b((?:[a-z]+-)?(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety))-(?=[a-z]+\b)", r"\1 ", t)
     # Preserve decimal points in numbers like 2.5; strip punctuation elsewhere
     t = re.sub(r"(?<!\d)\.(?!\d)|(?<=\d)\.(?!\d)|(?<!\d)\.(?=\d)", " ", t)
     t = re.sub(r"[!?।]", " ", t)
@@ -211,20 +284,21 @@ def extract_order_number(text: str) -> Optional[str]:
     return m.group(0) if m else None
 
 
-def _has_product_cue(norm_fragment: str) -> bool:
-    if extract_brand(norm_fragment) or extract_category(norm_fragment) or extract_wattage(norm_fragment):
+def _has_product_cue(norm_fragment: str, brands: Iterable[str] = ()) -> bool:
+    if extract_brand(norm_fragment, brands) or extract_category(norm_fragment) or extract_wattage(norm_fragment):
         return True
-    if any(k in norm_fragment for k in ["light", "lights", "bulb", "lamp", "sku"]):
+    # Exclude customer shop names like "Gupta Light House" or "Gupta Lighthouse"
+    if re.search(r"\b(?:light(?!\s*house\b)|lights|bulb|bulbs|lamp|lamps|sku)\b", norm_fragment):
         return True
     return False
 
 
-def _is_non_item_action_clause(norm_fragment: str) -> bool:
+def _is_non_item_action_clause(norm_fragment: str, brands: Iterable[str] = ()) -> bool:
     action_only_markers = [
         "credit check", "stock dekho", "godown mein stock", "order banao", "ka order",
         "ke liye", "bawana godown", "bhagirath", "noida",
     ]
-    if _has_product_cue(norm_fragment):
+    if _has_product_cue(norm_fragment, brands):
         return False
     qty, _, _ = parse_quantity_and_unit(norm_fragment)
     if qty is not None:
@@ -244,7 +318,7 @@ def _strip_imperative_do(norm_fragment: str) -> str:
     return re.sub(r"\s+", " ", s)
 
 
-def split_order_clauses(text: str) -> List[str]:
+def split_order_clauses(text: str, brands: Iterable[str] = ()) -> List[str]:
     """
     Split multi-item transcripts separated by newlines, commas, or Hinglish connectors
     ('aur', 'plus', 'tatha', 'saath mein', '&') while preserving corrections ('50 nahi, 15')
@@ -259,11 +333,26 @@ def split_order_clauses(text: str) -> List[str]:
     for ln in raw_lines:
         # Mask "nahi," so corrections stay together
         protected = re.sub(r"\bnahi\s*,", " nahi ", ln, flags=re.IGNORECASE)
-        comma_parts = [p.strip() for p in re.split(r",", protected) if p.strip()]
+        raw_comma_parts = [p.strip() for p in re.split(r",", protected) if p.strip()]
+        comma_parts: List[str] = []
+        for p in raw_comma_parts:
+            p_norm = normalize_text(p)
+            p_qty, _, _ = parse_quantity_and_unit(p_norm)
+            p_brand = extract_brand(p_norm, brands)
+            if comma_parts and p_qty is None and p_brand is None and (
+                extract_wattage(p_norm) is not None
+                or extract_color_cct(p_norm) is not None
+                or extract_category(p_norm) is not None
+                or _has_product_cue(p_norm, brands)
+                or _is_non_item_action_clause(p_norm, brands)
+            ):
+                comma_parts[-1] = f"{comma_parts[-1]} {p}".strip()
+            else:
+                comma_parts.append(p)
         for part in comma_parts:
             # Do not split additive phrases like "5 aur add karo" or "10 piece aur do"
             aur_parts = re.split(
-                r"\s+(?:aur(?!\s+(?:add|bhi|jod|karo|kar\s+do|chahiye|banao|de|do|bhej)\b)|plus|tatha|saath\s+mein|&)\s+",
+                r"\s+(?:aur(?!\s+(?:add|bhi|jod|jodo|daal|daalo|dal|karo|kar\s+do|chahiye|banao|de|do|bhej|bhejo)\b)|plus|and|tatha|saath\s+mein|&)\s+",
                 part,
                 flags=re.IGNORECASE,
             )
@@ -274,18 +363,18 @@ def split_order_clauses(text: str) -> List[str]:
                     if not sub_clean:
                         continue
                     norm_sub = normalize_text(sub_clean)
-                    if _is_non_item_action_clause(norm_sub):
+                    if _is_non_item_action_clause(norm_sub, brands):
                         continue
                     merged.append(sub_clean)
                 candidate_chunks.extend(merged if merged else [part])
             else:
                 candidate_chunks.append(part)
 
-    item_clauses = [c for c in candidate_chunks if _has_product_cue(normalize_text(c))]
+    item_clauses = [c for c in candidate_chunks if _has_product_cue(normalize_text(c), brands)]
     return item_clauses if item_clauses else [text.strip()]
 
 
-def extract_item_target_hints(text: str) -> Dict[str, Any]:
+def extract_item_target_hints(text: str, brands: Iterable[str] = ()) -> Dict[str, Any]:
     """Identify which existing line item a correction, removal, or replacement targets."""
     norm = normalize_text(text)
     index_hint: Optional[int] = None
@@ -322,7 +411,7 @@ def extract_item_target_hints(text: str) -> Dict[str, Any]:
 
     return {
         "index_hint": index_hint,
-        "brand": extract_brand(norm),
+        "brand": extract_brand(norm, brands),
         "category": extract_category(norm),
         "wattage": extract_wattage(norm),
         "color": extract_color_cct(norm),
@@ -335,23 +424,30 @@ def extract_intent(text: str) -> str:
     """Determine operational intent from user speech."""
     norm = normalize_text(text)
 
-    if any(k in norm for k in ["order cancel", "cancel order", "cancel karo", "cancel kar do", "rehne do", "poora cancel", "pura cancel"]):
+    line_target_cue = bool(
+        re.search(r"\b(?:first|1st|pehla|pehli|second|2nd|doosra|dusra|third|3rd|teesra|last|aakhiri|akhiri|line|item)\b", norm)
+        or extract_brand(norm)
+        or extract_category(norm)
+        or extract_wattage(norm) is not None
+    )
+    if any(k in norm for k in ["order cancel", "cancel order", "rehne do", "poora cancel", "pura cancel"]):
         return "CANCEL"
-
-    if any(k in norm for k in ["hatao", "hata do", "remove", "nikalo", "nikal do", "delete", "uda do"]):
-        hints = extract_item_target_hints(norm)
-        if (
-            hints["index_hint"] is not None
-            or hints["brand"]
-            or hints["category"]
-            or hints["target_qty"] is not None
-            or any(tok in norm for tok in ["item", "line", "wala", "wali", "wale"])
-        ):
-            return "REMOVE_ITEM"
+    if not line_target_cue and any(k in norm for k in ["cancel karo", "cancel kar do"]):
         return "CANCEL"
+    if line_target_cue and re.search(r"\b(?:cancel|cancel karo|cancel kar do)\b", norm):
+        return "REMOVE_ITEM"
 
-    if any(k in norm for k in ["ki jagah", "ke jagah", "instead of", "replace", "badal do", "badlo", "item badal", "item change", "change item"]):
+    if _REPLACEMENT_SEPARATOR.search(norm) or re.search(r"\b(?:instead of|replace)\b", norm):
         return "REPLACE_ITEM"
+
+    if re.search(r"\b(?:hatao|hata do|remove|nikalo|nikal do|delete|uda do)\b", norm):
+        return "REMOVE_ITEM"
+
+    if re.search(r"\b(?:item\s+badal|wala\s+item\s+badal|wali\s+item\s+badal|wale\s+item\s+badal|item\s+change|change\s+item)\b", norm):
+        return "REPLACE_ITEM"
+
+    if re.search(r"\b(?:badal do|badlo)\b", norm):
+        return "CORRECTION" if (re.search(r"\b(?:quantity|qty|pieces?|pcs|sirf|only)\b", norm) and parse_quantity_and_unit(norm)[0] is not None) else "REPLACE_ITEM"
 
     if any(k in norm for k in ["stock kitna", "kitna maal", "available hai kya", "stock check", "batao kitna stock", "maal pada hai"]):
         return "STOCK_ENQUIRY"
@@ -380,11 +476,11 @@ def extract_intent(text: str) -> str:
         if qty_chk is None:
             return "SWITCH_WAREHOUSE"
 
-    if any(k in norm for k in ["bhi add", "add karo", "add kar do", "ek aur", "aur add", "jodo", "add more", "aur jodo"]) or norm.startswith("add "):
+    if any(k in norm for k in ["bhi add", "bhi bhejo", "bhi daal do", "add karo", "add kar do", "ek aur", "aur add", "jodo", "add more", "aur jodo"]) or re.search(r"\baur\s+(?:jod|jodo|daal|daalo|dal|dalo|bhej|bhejo|laga|lagao|badha|badhao)(?:\s+(?:do|dijiye))?\b", norm) or norm.startswith("add "):
         return "ADD_ITEM"
 
     if re.search(
-        r"\b(\d+(?:\.\d+)?|[a-z]+)\s+nahi\b|\bchange\s+karo\b|\bgalat\s+ho\s+gaya\b|\bwrong\s+quantity\b|(?:\d+(?:\.\d+)?|pieces?|pcs|cartons?|peti)\s+kar\s+do\b",
+        r"\b(?:sirf|only)\s+\d|\b(\d+(?:\.\d+)?|[a-z]+)\s+nahi\b|\bchange\s+karo\b|\bgalat\s+ho\s+gaya\b|\bwrong\s+quantity\b|(?:\d+(?:\.\d+)?|pieces?|pcs|cartons?|peti)\s+kar\s+do\b",
         norm,
     ):
         return "CORRECTION"
@@ -405,64 +501,69 @@ def _coerce_qty(val: Union[int, float]) -> QuantityValue:
     return int(fval) if fval.is_integer() else fval
 
 
-def parse_quantity_and_unit(text: str) -> Tuple[Optional[QuantityValue], str, Optional[QuantityValue]]:
-    """
-    Extracts quantity (int or float for fractions like 'dhai' / '2.5'), unit (PCS vs CARTON),
-    and handles Indian number words.
-    Ignores technical numbers like '18 watt', '36w', '6500k', 'sector 63', 'SO-2026-00001'.
-    """
-    norm = normalize_text(text)
+_NUMBER_WORDS = "|".join(map(re.escape, sorted(HINDI_NUMBER_WORDS, key=len, reverse=True)))
+_QUANTITY = re.compile(
+    rf"\b(?P<number>\d+(?:\.\d+)?(?:\s+(?:sau|hundred|hazaar|hazar|thousand))?|{_NUMBER_WORDS})\b"
+    + r"(?:\s+(?P<unit>" + "|".join(UNIT_KEYWORDS) + r")\b)?"
+)
 
-    # 1. Check correction pattern first: "50 nahi, 15 pieces" or "pachaas nahi, pandrah pieces"
-    correction_match = re.search(r"(\d+(?:\.\d+)?|[a-z]+)\s+nahi\s+(.+)$", norm)
-    if correction_match:
-        target_part = _strip_imperative_do(correction_match.group(2).strip())
-        num_m = re.search(r"\b(\d+(?:\.\d+)?)\b", target_part)
-        if num_m:
-            qty = _coerce_qty(float(num_m.group(1)))
-            return qty, _detect_unit(target_part if _detect_unit(target_part) == "CARTON" else norm), qty
-        for w, val in sorted(HINDI_NUMBER_WORDS.items(), key=lambda x: -len(x[0])):
-            if re.search(r"\b" + re.escape(w) + r"\b", target_part):
-                qval = _coerce_qty(val)
-                return qval, _detect_unit(norm), qval
 
-    # Strip technical specifications (wattages, CCT Kelvin, order numbers, sectors, item/line numbers) before quantity matching
-    cleaned = re.sub(r"\bso-\d{4}-\d+\b", " ", norm)
-    cleaned = re.sub(r"\b\d+\s*(?:watt|watts|w|wat|vat|k|mm|ft|feet|inch|mtr|meter)\b", " ", cleaned)
+def _number_value(token: str) -> QuantityValue:
+    known = HINDI_NUMBER_WORDS.get(token)
+    if known is not None:
+        return known
+    parts = token.split()
+    if len(parts) == 2:
+        return _coerce_qty(float(parts[0]) * HINDI_NUMBER_WORDS[parts[1]])
+    return _coerce_qty(float(token))
+
+
+def quantity_mentions(text: str) -> List[Tuple[QuantityValue, str, bool]]:
+    """Return literal quantity candidates after excluding model and routing numbers."""
+    cleaned = re.sub(r"\b[a-z0-9]+(?:-[a-z0-9]+){2,}\b", " ", normalize_text(text))
+    # For words immediately before a technical unit, remove only recognized cardinals.
+    cleaned = _TECHNICAL_NUMBER.sub(
+        lambda match: " " if re.match(r"\d", match[0])
+        or match[0].split()[0] in HINDI_NUMBER_WORDS else match[0], cleaned
+    )
     cleaned = re.sub(r"\b(?:sector|sec|line|item)\s*\d+\b", " ", cleaned)
-    cleaned = _strip_imperative_do(cleaned)
+    if cleaned.strip() != "do":
+        cleaned = _strip_imperative_do(cleaned.strip())
+    return [
+        (_number_value(match["number"]), _detect_unit(cleaned, match["unit"]), bool(match["unit"]))
+        for match in _QUANTITY.finditer(cleaned)
+    ]
 
-    # 2. Check compound Hindi number phrases (e.g. "dedh sau", "dhai sau", "sadhe teen")
-    for phrase, val in sorted(HINDI_NUMBER_WORDS.items(), key=lambda x: -len(x[0])):
-        if " " not in phrase:
-            continue
-        if re.search(r"\b" + re.escape(phrase) + r"\b", cleaned):
-            qval = _coerce_qty(val)
-            return qval, _detect_unit(cleaned), qval
 
-    # 3. Check numeric digits (integers or decimals like 2.5 carton, 50 pieces)
-    digit_match = re.search(r"\b(\d+(?:\.\d+)?)\s*(piece|pieces|pcs|nag|peece|pc|carton|cartons|peti|dabba|box|boxes)?\b", cleaned)
-    if digit_match:
-        qty = _coerce_qty(float(digit_match.group(1)))
-        unit = _detect_unit(cleaned, digit_match.group(2))
+def parse_quantity_and_unit(text: str) -> Tuple[Optional[QuantityValue], str, Optional[QuantityValue]]:
+    """Use the corrected quantity or the single explicit quantity in an order line."""
+    norm = normalize_text(text)
+    correction = re.search(r"\b(?:\d+(?:\.\d+)?|[a-z]+)\s+nahi\s+(.+)$", norm)
+    candidates = quantity_mentions(correction[1] if correction else norm)
+    if candidates:
+        explicit = [candidate for candidate in candidates if candidate[2]]
+        qty, unit, _ = (explicit or candidates)[0]
         return qty, unit, qty
-
-    # 4. Check single Hindi number words (including 'dhai', 'dedh', 'sawa', 'bees', 'pachaas')
-    for word, val in sorted(HINDI_NUMBER_WORDS.items(), key=lambda x: -len(x[0])):
-        if " " in word:
-            continue
-        if re.search(r"\b" + re.escape(word) + r"\b", cleaned):
-            qval = _coerce_qty(val)
-            return qval, _detect_unit(cleaned), qval
-
     return None, "PCS", None
 
 
+def split_replacement(text: str) -> Tuple[str, Optional[str]]:
+    source, *rest = _REPLACEMENT_SEPARATOR.split(text, maxsplit=1)
+    if rest:
+        return re.sub(r"^replace\s+", "", source).strip(), rest[0].strip()
+    if "instead of" in text:
+        target, old = text.split("instead of", 1)
+        return old.strip(), target.strip()
+    m_rep = re.search(r"\b(?:item\s+)?(?:badal\s+do|badlo|change\s+karo|replace\s+karo)\b", text)
+    if m_rep and text[m_rep.end():].strip():
+        return text[:m_rep.start()].strip(), text[m_rep.end():].strip()
+    return text, None
+
+
 def extract_wattage(text: str) -> Optional[int]:
-    """Extracts wattage like '18 watt', '18w', '18 watts', '18 wat'."""
     norm = normalize_text(text)
-    m = re.search(r"\b(\d+)\s*(?:watt|watts|w|wat|vat)\b", norm)
-    return int(m.group(1)) if m else None
+    m = re.search(rf"\b(\d+|{_NUMBER_WORDS})\s*(?:watts?|w|wat|vat)\b", norm)
+    return int(_number_value(m[1])) if m else None
 
 
 def extract_color_cct(text: str) -> Optional[str]:
@@ -481,12 +582,14 @@ def extract_color_cct(text: str) -> Optional[str]:
     return None
 
 
-def extract_brand(text: str) -> Optional[str]:
+def extract_brand(text: str, brands: Iterable[str] = ()) -> Optional[str]:
     norm = normalize_text(text)
-    for b in KNOWN_BRANDS:
-        if re.search(r"\b" + re.escape(b.lower()) + r"\b", norm):
-            return b
-    return None
+    matches = []
+    for brand in dict.fromkeys([*brands, *KNOWN_BRANDS]):
+        key = normalize_text(brand)
+        if match := re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", norm):
+            matches.append((match.start(), -len(key), brand))
+    return min(matches)[2] if matches else None
 
 
 def extract_category(text: str) -> Optional[str]:
@@ -498,8 +601,13 @@ def extract_category(text: str) -> Optional[str]:
 
 
 def extract_warehouse_candidate(text: str) -> Optional[str]:
-    """Extract warehouse mention (Bawana, Bhagirath Palace, Noida)."""
+    """Extract warehouse mention (Bawana, Bhagirath Palace, Noida), respecting '<wh> nahi' negations."""
     norm = normalize_text(text)
+    norm = re.sub(
+        r"\b(?:bawana|bavana|bhagirath(?:\s+palace)?|chandni\s+chowk|noida(?:\s+sec(?:tor)?\s*63)?)(?:\s+(?:godown|depot|hub|warehouse))?\s+nahi\b",
+        " ",
+        norm,
+    )
     if any(k in norm for k in ["bawana", "bavana", "bawana se", "bawana godown"]):
         return "BAWANA"
     if any(k in norm for k in ["bhagirath", "bhagirath palace", "chandni chowk", "delhi hub", "main hub"]):

@@ -5,7 +5,7 @@ from rapidfuzz import fuzz
 
 from app.models.models import Customer, Order, OrderItem, Product, Warehouse
 from app.services.learning_service import lookup_active_learned_alias
-from app.services.semantic_matcher import rank_products_semantically
+from app.services.semantic_matcher import rank_products_from_persistent_index, rank_products_semantically
 
 MAX_MATCH_CANDIDATES = 512
 PRODUCT_CLARIFICATION_REASONS = (
@@ -169,7 +169,13 @@ class CatalogMatcher:
 
         query = base_query
 
-        brands = ["Philips", "Havells", "Syska", "Crompton", "Wipro", "Orient", "Polycab", "Halonix"]
+        tenant_brands = [
+            row[0]
+            for row in base_query.with_entities(Product.brand).filter(Product.brand.is_not(None)).distinct().all()
+            if row[0]
+        ]
+        default_brands = ["Philips", "Havells", "Syska", "Crompton", "Wipro", "Orient", "Polycab", "Halonix"]
+        brands = list(dict.fromkeys([*tenant_brands, *default_brands]))
         detected_brand = brand_hint
         if not detected_brand:
             for b in brands:
@@ -201,6 +207,23 @@ class CatalogMatcher:
             return None, [], "NOT_FOUND"
 
         if len(matching_products) > MAX_MATCH_CANDIDATES:
+            if not has_spec_filters:
+                indexed_ranked = rank_products_from_persistent_index(self.db, self.distributor_id, query_text, top_k=5)
+                viable_idx = [(score, p) for score, p in indexed_ranked if score >= 0.42]
+                if viable_idx:
+                    affinity_large = self.get_customer_product_affinity(customer_id)
+                    top_score, top_prod = viable_idx[0]
+                    second_score = viable_idx[1][0] if len(viable_idx) > 1 else 0.0
+                    if top_score >= 0.58 and (top_score - second_score) >= 0.12 and len(viable_idx) == 1:
+                        return top_prod, [], "SEMANTIC_MATCH"
+                    ordered_idx = sorted(
+                        [p for _, p in viable_idx[:4]],
+                        key=lambda p: (-affinity_large.get(p.id, 0), p.id),
+                    )
+                    return None, [
+                        self._candidate(p, history_qty=affinity_large.get(p.id, 0)) for p in ordered_idx
+                    ], "CCT_AMBIGUOUS" if len({p.brand for p in ordered_idx}) == 1 and len({p.wattage for p in ordered_idx}) == 1 else "BRAND_AMBIGUOUS"
+
             # Derive distinguishing options from the full filtered set. A
             # limited prefix can hide other brands, wattages or colours.
             for field, missing, reason in (
@@ -295,7 +318,7 @@ class CatalogMatcher:
             return scored[0][2], [], "FUZZY_MATCH"
 
         # Offline semantic matcher fallback (never silently guesses ambiguous attributes)
-        semantic_ranked = rank_products_semantically(self.distributor_id, query_text, matching_products, top_k=5)
+        semantic_ranked = rank_products_semantically(self.distributor_id, query_text, matching_products, top_k=5, db=self.db)
         viable = [(score, p) for score, p in semantic_ranked if score >= 0.42]
         if viable:
             top_score, top_prod = viable[0]

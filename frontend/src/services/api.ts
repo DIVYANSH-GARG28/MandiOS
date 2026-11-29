@@ -142,7 +142,8 @@ export async function fetchDashboardStats(): Promise<DashboardStats> {
 export async function processVoiceInput(
   text: string,
   existingDraft?: OrderDraft,
-  selectedWarehouseId?: number
+  selectedWarehouseId?: number,
+  options?: { audioDerived?: boolean; audioUncertain?: boolean }
 ): Promise<VoiceProcessResponse> {
   const res = await apiFetch('/voice/process', {
     method: 'POST',
@@ -153,6 +154,8 @@ export async function processVoiceInput(
       expected_version: existingDraft?.draft_id ? existingDraft.version : undefined,
       existing_draft: existingDraft,
       selected_warehouse_id: selectedWarehouseId,
+      audio_derived: options?.audioDerived ?? false,
+      audio_uncertain: options?.audioUncertain ?? false,
     })
   });
   if (!res.ok) {
@@ -211,6 +214,29 @@ export async function patchDraftItem(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to update draft item' }));
     throw new Error(err.detail || 'Failed to update draft item');
+  }
+  return res.json();
+}
+
+export async function verifyDraftItemQuantity(
+  draftId: string,
+  lineIndex: number,
+  expectedVersion?: number,
+  quantity?: number,
+  packUnits?: string
+): Promise<VoiceProcessResponse> {
+  const res = await apiFetch(`/voice/drafts/${draftId}/items/${lineIndex}/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      expected_version: expectedVersion,
+      quantity,
+      pack_units: packUnits,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to verify draft item quantity' }));
+    throw new Error(err.detail || 'Failed to verify draft item quantity');
   }
   return res.json();
 }

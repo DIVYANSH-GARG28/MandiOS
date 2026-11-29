@@ -7,7 +7,7 @@ from app.core.database import get_db
 from app.core.pagination import PageCursor, PageLimit, page_by_id
 from app.core.security import get_current_user, require_roles
 from app.models.models import Customer, Order, OrderDraftRecord, OrderItem, AuditLog, User
-from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
+from app.schemas.schemas import OrderDraft, OrderRead, OrderCreate, AuditLogRead
 from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderNotFoundError, OrderService
 from app.services.telemetry_service import upsert_session_event
@@ -126,6 +126,25 @@ def create_order(
     current_user: User = Depends(require_roles("operator", "owner")),
     db: Session = Depends(get_db, scope="function")
 ):
+    draft_rec = None
+    if payload.draft_id:
+        draft_rec = (
+            db.query(OrderDraftRecord)
+            .filter(
+                OrderDraftRecord.id == payload.draft_id,
+                OrderDraftRecord.distributor_id == current_user.distributor_id,
+                OrderDraftRecord.user_id == current_user.id,
+            )
+            .first()
+        )
+        if draft_rec and draft_rec.status not in ("CONVERTED", "CANCELLED"):
+            draft_obj = OrderDraft.model_validate_json(draft_rec.payload_json)
+            if any(it.quantity_needs_review for it in draft_obj.items):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Audio-derived quantities require explicit verification before creating an order.",
+                )
+
     service = OrderService(db, distributor_id=current_user.distributor_id)
     items_data = [item.model_dump() for item in payload.items]
     try:
@@ -137,21 +156,11 @@ def create_order(
             voice_transcript=payload.voice_transcript,
             idempotency_key=payload.idempotency_key
         )
-        if payload.draft_id:
-            rec = (
-                db.query(OrderDraftRecord)
-                .filter(
-                    OrderDraftRecord.id == payload.draft_id,
-                    OrderDraftRecord.distributor_id == current_user.distributor_id,
-                    OrderDraftRecord.user_id == current_user.id,
-                )
-                .first()
-            )
-            if rec:
-                rec.status = "CONVERTED"
-                rec.converted_order_id = order.id
-                rec.version += 1
-                db.commit()
+        if draft_rec:
+            draft_rec.status = "CONVERTED"
+            draft_rec.converted_order_id = order.id
+            draft_rec.version += 1
+            db.commit()
         if payload.learned_aliases:
             for spec in payload.learned_aliases:
                 try:

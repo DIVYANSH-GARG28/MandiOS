@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import (
-    BigInteger, Column, Index, Integer, String, Text, Boolean, Numeric, DateTime, ForeignKey, UniqueConstraint, CheckConstraint
+    BigInteger, Column, Index, Integer, LargeBinary, String, Text, Boolean, Numeric, DateTime, ForeignKey, UniqueConstraint, CheckConstraint
 )
 from sqlalchemy.orm import relationship
 from app.core.database import Base
@@ -442,3 +442,20 @@ class IncidentReport(Base):
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     resolved_at = Column(DateTime, nullable=True)
+
+
+class ProductEmbedding(Base):
+    __tablename__ = "product_embeddings"
+    __table_args__ = (
+        UniqueConstraint("product_id", "model_version", name="uq_product_embedding_version"),
+        Index("ix_prod_emb_tenant_version_prod", "distributor_id", "model_version", "product_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    model_version = Column(String(120), nullable=False)
+    text_digest = Column(String(64), nullable=False)
+    embedding_dim = Column(Integer, nullable=False)
+    vector_blob = Column(LargeBinary, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

@@ -40,6 +40,12 @@ class DraftItemPatchRequest(BaseModel):
     expected_version: Optional[int] = None
 
 
+class DraftItemVerifyRequest(BaseModel):
+    expected_version: Optional[int] = None
+    quantity: Optional[float] = Field(default=None, gt=0, le=1_000_000)
+    pack_units: Optional[str] = None
+
+
 class DraftConfirmRequest(BaseModel):
     idempotency_key: Optional[str] = None
     expected_version: Optional[int] = None
@@ -201,10 +207,13 @@ def apply_clarification(
         )
         if draft.items and 0 <= idx < len(draft.items):
             target = draft.items[idx]
+            keep_qty_review = bool(target.quantity_needs_review)
             unit = target.pack_units or "PCS"
             raw_qty = target.cartons if (unit == "CARTON" and target.cartons) else target.quantity
             try:
-                draft.items[idx] = service.build_resolved_item(prod, raw_qty, unit)
+                updated_item = service.build_resolved_item(prod, raw_qty, unit)
+                updated_item.quantity_needs_review = keep_qty_review
+                draft.items[idx] = updated_item
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e))
         else:
@@ -216,6 +225,7 @@ def apply_clarification(
         if not draft.items or not (0 <= idx < len(draft.items)):
             raise HTTPException(status_code=400, detail="No draft item to clarify")
         target = draft.items[idx]
+        keep_qty_review = bool(target.quantity_needs_review)
         if req.field == "attribute_brand":
             target.brand = str(req.value)
         else:
@@ -231,7 +241,9 @@ def apply_clarification(
         if prod:
             unit = target.pack_units or "PCS"
             raw_qty = target.cartons if (unit == "CARTON" and target.cartons) else target.quantity
-            draft.items[idx] = service.build_resolved_item(prod, raw_qty, unit)
+            updated_item = service.build_resolved_item(prod, raw_qty, unit)
+            updated_item.quantity_needs_review = keep_qty_review
+            draft.items[idx] = updated_item
         elif reason in PRODUCT_CLARIFICATION_REASONS and prod_cands:
             speech_msg, opts = service.build_product_clarification(reason, prod_cands, idx)
             service.recalculate_draft_totals(draft)
@@ -327,6 +339,62 @@ def patch_draft_item(
     )
 
 
+@router.post("/drafts/{draft_id}/items/{line_index}/verify", response_model=VoiceProcessResponse)
+def verify_draft_item_quantity(
+    draft_id: str,
+    line_index: int,
+    req: DraftItemVerifyRequest,
+    current_user: User = Depends(require_roles("operator", "owner")),
+    db: Session = Depends(get_db, scope="function"),
+):
+    dist_id = current_user.distributor_id
+    rec = (
+        db.query(OrderDraftRecord)
+        .filter(
+            OrderDraftRecord.id == draft_id,
+            OrderDraftRecord.distributor_id == dist_id,
+            OrderDraftRecord.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not rec or rec.status in ("CONVERTED", "CANCELLED"):
+        raise HTTPException(status_code=404, detail="Active order draft not found")
+    if req.expected_version is not None and rec.version != req.expected_version:
+        raise HTTPException(status_code=409, detail="Draft modified concurrently. Reload latest draft.")
+
+    draft = OrderDraft.model_validate_json(rec.payload_json)
+    draft.draft_id = rec.id
+    draft.version = rec.version
+    if line_index < 0 or line_index >= len(draft.items):
+        raise HTTPException(status_code=404, detail="Draft item line not found")
+
+    item = draft.items[line_index]
+    service = VoiceService(db, distributor_id=dist_id)
+    if req.quantity is not None and item.product_id:
+        prod = db.query(Product).filter(Product.id == item.product_id, Product.distributor_id == dist_id).first()
+        if not prod:
+            raise HTTPException(status_code=404, detail="Product not found")
+        unit = (req.pack_units or item.pack_units or "PCS").upper()
+        try:
+            qty_val = int(req.quantity) if float(req.quantity).is_integer() else req.quantity
+            draft.items[line_index] = service.build_resolved_item(prod, qty_val, unit)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        if (item.quantity or 0) <= 0:
+            raise HTTPException(status_code=400, detail="Quantity must be greater than zero before verifying.")
+        item.quantity_needs_review = False
+
+    return service.validate_and_build_response(
+        draft=draft,
+        raw_text=f"Verified line {line_index + 1}",
+        normalized=f"verified line {line_index + 1}",
+        intent="CORRECTION",
+        rec=rec,
+        user_id=current_user.id,
+    )
+
+
 @router.delete("/drafts/{draft_id}/items/{line_index}", response_model=VoiceProcessResponse)
 def delete_draft_item(
     draft_id: str,
@@ -416,6 +484,8 @@ def confirm_persistent_draft(
     draft = OrderDraft.model_validate_json(rec.payload_json)
     if not draft.customer_id or not draft.warehouse_id or not draft.items or any(not it.resolved for it in draft.items):
         raise HTTPException(status_code=400, detail="Draft is incomplete and cannot be confirmed.")
+    if any(it.quantity_needs_review for it in draft.items):
+        raise HTTPException(status_code=400, detail="Audio-derived quantities require explicit verification before confirming.")
 
     order_service = OrderService(db, distributor_id=dist_id)
     items_data = [

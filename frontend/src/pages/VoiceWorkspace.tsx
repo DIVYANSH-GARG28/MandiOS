@@ -21,6 +21,7 @@ import {
   transcribeAudioBlob,
   submitWhatsAppIntake,
   submitSlipOcrIntake,
+  verifyDraftItemQuantity,
 } from '../services/api';
 import { speechManager } from '../services/speech';
 
@@ -208,7 +209,10 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     speechManager.speak(response.speech_response);
   }, []);
 
-  const handleExecuteInstruction = useCallback(async (textToProcess: string) => {
+  const handleExecuteInstruction = useCallback(async (
+    textToProcess: string,
+    options?: { audioDerived?: boolean; audioUncertain?: boolean },
+  ) => {
     const cleaned = textToProcess.trim();
     if (!cleaned) return;
 
@@ -233,7 +237,8 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
       const response = await processVoiceInput(
         cleaned,
         draftRef.current,
-        selectedWarehouseRef.current?.id
+        selectedWarehouseRef.current?.id,
+        options,
       );
       applyServerResponse(response);
     } catch (err: any) {
@@ -379,7 +384,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
             return;
           }
           setSpeechNumericWarnings([]);
-          handleExecuteInstruction(stt.transcript);
+          handleExecuteInstruction(stt.transcript, { audioDerived: true, audioUncertain: Boolean(stt.requires_numeric_confirmation) });
         } catch (err: any) {
           setVoiceStep('FAILED');
           setVoiceError(err.message || 'Local STT transcription failed');
@@ -414,7 +419,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
         return;
       }
       setSpeechNumericWarnings([]);
-      await handleExecuteInstruction(stt.transcript);
+      await handleExecuteInstruction(stt.transcript, { audioDerived: true, audioUncertain: Boolean(stt.requires_numeric_confirmation) });
     } catch (err: any) {
       setVoiceStep('FAILED');
       setVoiceError(err.message || 'Audio upload transcription failed');
@@ -480,6 +485,17 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
     }
   };
 
+  const handleVerifyDraftItemQty = async (idx: number) => {
+    if (!draft.draft_id) return;
+    try {
+      setVoiceError(null);
+      const response = await verifyDraftItemQuantity(draft.draft_id, idx, draft.version);
+      applyServerResponse(response);
+    } catch (err: any) {
+      setVoiceError(err.message || 'Failed to verify quantity');
+    }
+  };
+
   const handleRemoveDraftItem = async (idx: number) => {
     if (!draft.draft_id) {
       const nextItems = draft.items.filter((_, i) => i !== idx);
@@ -498,6 +514,10 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
   const handlePhysicalConfirmOrder = async () => {
     if (!draft.customer_id || !draft.warehouse_id || draft.items.length === 0) {
       setVoiceError('Invalid order draft. Missing customer, warehouse, or items.');
+      return;
+    }
+    if (draft.items.some(it => it.quantity_needs_review)) {
+      setVoiceError('Audio-derived quantities require explicit verification before confirming.');
       return;
     }
     if (isCommitting || completedOrder) return;
@@ -792,7 +812,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                     onClick={() => {
                       const txt = editableTranscript.trim();
                       setSpeechNumericWarnings([]);
-                      if (txt) handleExecuteInstruction(txt);
+                      if (txt) handleExecuteInstruction(txt, { audioDerived: true, audioUncertain: true });
                     }}
                     className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-bold"
                   >
@@ -1076,11 +1096,23 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                 <div className="text-[11px] font-bold text-slate-400 uppercase mb-2">Order Items</div>
                 {draft.items.length > 0 ? (
                   draft.items.map((it, idx) => (
-                    <div key={idx} className="p-3 border border-slate-200 rounded-xl space-y-1.5 mb-2 bg-slate-50/50">
+                    <div
+                      key={idx}
+                      className={`p-3 border rounded-xl space-y-1.5 mb-2 ${
+                        it.quantity_needs_review
+                          ? 'border-amber-400 bg-amber-50/70'
+                          : 'border-slate-200 bg-slate-50/50'
+                      }`}
+                    >
                       <div className="flex justify-between items-start">
                         <div>
-                          <div className="font-bold text-slate-900 text-sm">
-                            {it.brand} {it.wattage}W ({it.color_cct || 'Pending CCT'})
+                          <div className="font-bold text-slate-900 text-sm flex items-center gap-1.5 flex-wrap">
+                            <span>{it.brand} {it.wattage}W ({it.color_cct || 'Pending CCT'})</span>
+                            {it.quantity_needs_review && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 text-[10px] font-extrabold">
+                                Verify Qty
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-slate-500 font-mono">{it.sku || 'Pending SKU'}</div>
                         </div>
@@ -1092,6 +1124,16 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
                       <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100 text-slate-600">
                         <span>Quantity: <strong>{it.quantity} PCS</strong> {it.cartons ? `(${it.cartons} Cartons)` : ''}</span>
                         <div className="flex items-center space-x-1.5">
+                          {draft.draft_id && it.resolved && it.quantity_needs_review && it.quantity > 0 && (
+                            <button
+                              type="button"
+                              aria-label={`Verify quantity line ${idx + 1}`}
+                              onClick={() => handleVerifyDraftItemQty(idx)}
+                              className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px]"
+                            >
+                              Verify Qty
+                            </button>
+                          )}
                           {draft.draft_id && it.resolved && (
                             <>
                               <button
@@ -1225,7 +1267,7 @@ export const VoiceWorkspace: React.FC<VoiceWorkspaceProps> = ({
             <div className="pt-2">
               <button
                 onClick={handlePhysicalConfirmOrder}
-                disabled={!canConfirm || isCommitting || !!completedOrder || draft.items.length === 0}
+                disabled={!canConfirm || isCommitting || !!completedOrder || draft.items.length === 0 || draft.items.some(it => it.quantity_needs_review)}
                 className={`w-full py-3.5 px-4 rounded-xl font-black text-sm flex items-center justify-center space-x-2 transition-all shadow-md ${
                   requiresApproval
                     ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-amber-500/20'

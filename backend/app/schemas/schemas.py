@@ -120,6 +120,7 @@ class OrderDraftItem(BaseModel):
     wattage: Optional[int] = None
     color_cct: Optional[str] = None
     quantity: int = 0
+    quantity_needs_review: bool = False
     pack_units: str = "PCS"  # PCS or CARTON
     cartons: Optional[float] = None
     unit_price: Decimal = Decimal("0.00")
@@ -282,6 +283,8 @@ class VoiceProcessRequest(BaseModel):
     expected_version: Optional[int] = None
     existing_draft: Optional[OrderDraft] = None
     selected_warehouse_id: Optional[int] = None
+    audio_derived: bool = False
+    audio_uncertain: bool = False
     user_id: int = 1
 
 

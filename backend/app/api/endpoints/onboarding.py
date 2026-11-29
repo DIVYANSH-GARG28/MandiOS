@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import begin_immediate_write, get_db
 from app.core.security import get_current_user, require_roles
-from app.models.models import Product, Customer, Warehouse, Inventory, User, Order, OrderItem, OrderDraftRecord, IntakeEvent, LearnedAlias, WhatsAppActionToken, OrderSessionEvent, IncidentReport, ApprovalRequest, TallyQueue, AuditLog
+from app.models.models import Product, ProductEmbedding, Customer, Warehouse, Inventory, User, Order, OrderItem, OrderDraftRecord, IntakeEvent, LearnedAlias, WhatsAppActionToken, OrderSessionEvent, IncidentReport, ApprovalRequest, TallyQueue, AuditLog
+from app.services.semantic_matcher import invalidate_catalog_cache, sync_catalog_embeddings
 from app.services.validation_service import InventoryInvariantError, validate_inventory_state
 from app.seed_data import seed_database
 
@@ -313,6 +314,17 @@ async def import_products_csv(
         updated=updated,
         skipped=skipped,
     )
+    if not preview and seen_skus and (imported > 0 or updated > 0):
+        touched_skus = list(seen_skus)
+        pid_list: Optional[List[int]] = None
+        if len(touched_skus) <= 500:
+            pid_list = [
+                row[0]
+                for row in db.query(Product.id)
+                .filter(Product.distributor_id == did, Product.sku.in_(touched_skus))
+                .all()
+            ]
+        sync_catalog_embeddings(db, did, product_ids=pid_list)
     return CSVImportResult(
         entity="Products",
         total_rows=total,
@@ -614,7 +626,9 @@ def reset_database_to_empty(owner: User = Depends(require_roles("owner")), db: S
     db.query(ApprovalRequest).filter(ApprovalRequest.distributor_id == did).delete(synchronize_session=False)
     db.query(Order).filter(Order.distributor_id == did).delete(synchronize_session=False)
     db.query(Inventory).filter(Inventory.distributor_id == did).delete(synchronize_session=False)
+    db.query(ProductEmbedding).filter(ProductEmbedding.distributor_id == did).delete(synchronize_session=False)
     db.query(Product).filter(Product.distributor_id == did).delete(synchronize_session=False)
+    invalidate_catalog_cache(did)
     db.query(Customer).filter(Customer.distributor_id == did).delete(synchronize_session=False)
     db.add(AuditLog(
         distributor_id=did,

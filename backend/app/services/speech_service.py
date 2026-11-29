@@ -1,7 +1,9 @@
 import array
 import os
+import queue
 import re
 import tempfile
+import threading
 import time
 import wave
 from abc import ABC, abstractmethod
@@ -11,14 +13,22 @@ from typing import Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.services.nlp_parser import (
+    extract_brand,
+    extract_category,
+    extract_intent,
+    extract_wattage,
+    normalize_text,
+    parse_quantity_and_unit,
+)
 
 ALLOWED_AUDIO_EXTENSIONS = {".wav", ".webm", ".ogg", ".mp3", ".m4a", ".mp4", ".aac"}
 DOMAIN_INITIAL_PROMPT = (
-    "MandiFlow OS Delhi NCR electrical wholesale orders: "
-    "Sharma Traders, Sharma Electricals, Gupta Light House, Ramesh Electricals, "
-    "Philips 18W Cool White Warm White LED Panel, Havells 36W Batten, Syska 12W, Crompton 20W, Wipro 15W, Polycab, "
-    "Bawana godown, Bhagirath Palace hub, Noida depot, carton, pieces, nag, pachaas, pandrah, sawa sau, dhai, 50, 15, 40, 75, 120."
+    "Electrical wholesale order: Philips, Havells, Syska, Crompton, Wipro, Orient, Polycab, Bajaj, Luminous, "
+    "18W LED Panel, 36W Batten, 15W, 12W, 20W, Cool White, Warm White, carton, pieces, nag."
 )
+_WHISPER_SEMAPHORE = threading.BoundedSemaphore(max(1, int(getattr(settings, "AI_MAX_CONCURRENT_JOBS", 2))))
+_NON_HI_EN_SCRIPT_RE = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u0980-\u0dff]")
 
 
 class SpeechTranscriptionResult(BaseModel):
@@ -51,7 +61,11 @@ def evaluate_speech_numeric_safety(
 
     low = txt.lower()
     stripped = re.sub(r"\bso-\d{4}-\d+\b", " ", low)
-    stripped = re.sub(r"\b\d+\s*(?:watt|watts|w|wat|vat|k|mm|ft|feet|inch|mtr|meter)\b", " ", stripped)
+    stripped = re.sub(
+        r"\b\d+(?:\.\d+)?\s*(?:wattages?|watts?|w|wat|vat|vaat|vaatkul|vatkul|vaath|vath|waat|wad|ward|k|mm|ft|feet|inch|mtr|meter)\b",
+        " ",
+        stripped,
+    )
     stripped = re.sub(r"\b(?:sector|sec|line|item)\s*\d+\b", " ", stripped)
 
     detected_numbers = re.findall(r"\b\d+(?:\.\d+)?\b", stripped)
@@ -63,8 +77,10 @@ def evaluate_speech_numeric_safety(
         reasons.append(f"Low acoustic segment confidence (logprob {avg_logprob:.2f}).")
     if language and language.split("-")[0].lower() not in ("hi", "en"):
         reasons.append(f"Detected non-Hindi/English script language '{language}'; verify transcript.")
+    if _NON_HI_EN_SCRIPT_RE.search(txt):
+        reasons.append("Unexpected non-Hindi/English script detected in transcript; verify quantity manually.")
 
-    # Catch ASR merges like "A50", "K5", or "10Kt" where words & digits fused
+    # Catch ASR merges like "A50", "K5", "Co73", or "10Kt" where words & digits fused
     merged_prefix = re.findall(r"\b([a-z]{1,2}\d+)\b", stripped)
     suspicious_prefix = [tok for tok in merged_prefix if not re.match(r"^[tw][58]$", tok)]
     merged_suffix = re.findall(
@@ -75,12 +91,33 @@ def evaluate_speech_numeric_safety(
     if suspicious_merges:
         reasons.append(f"Ambiguous alphanumeric token(s) {', '.join(suspicious_merges)}; confirm heard quantity.")
 
+    # Catch multiple wattage tokens in a single item clause (e.g. "19W Wipro 15W" or "64W, 36W" quantity confusion)
+    for raw_clause in re.split(r"\b(?:aur|plus|tatha|&)\b|[\n;]", low):
+        clause_watts = re.findall(r"\b\d+(?:\.\d+)?\s*(?:wattages?|watts?|w|wat|vat|vaat|vaatkul|vath|waat|wad|ward)\b", raw_clause)
+        if len(clause_watts) >= 2:
+            reasons.append(
+                f"Multiple wattage tokens ({', '.join(clause_watts)}) in one clause; confirm ordered quantity vs wattage."
+            )
+            break
+
     # Catch conflicting numbers inside the same comma/clause segment when "nahi" is omitted (e.g. "50, 15")
     for raw_clause in re.split(r"\b(?:aur|plus|tatha|&)\b|[\n;]", stripped):
         clause_nums = re.findall(r"\b\d+(?:\.\d+)?\b", raw_clause)
         if len(set(clause_nums)) >= 2 and "nahi" not in raw_clause:
             reasons.append(f"Multiple distinct numbers ({', '.join(clause_nums)}) in one item; confirm exact quantity.")
             break
+
+    # Catch Hindi imperative "do" ("give") misheard as trailing bare numeral "2"
+    if re.search(r"\b2\s*[.!?]*$", low) and not re.search(r"\b2\s+(?:piece|pieces|pcs|nag|carton|cartons|peti|box)\b", low):
+        reasons.append("Trailing '2' detected (possible Hindi 'do'/'give' confusion); verify quantity.")
+
+    # Catch order transcripts where quantity was erased or garbled by ASR
+    norm_txt = normalize_text(txt)
+    parsed_qty, _, _ = parse_quantity_and_unit(norm_txt)
+    intent = extract_intent(txt)
+    has_product_cue = bool(extract_brand(norm_txt) or extract_wattage(norm_txt) or extract_category(norm_txt))
+    if intent in ("CREATE_ORDER", "ADD_ITEM", "CORRECTION") and parsed_qty is None and (has_product_cue or not detected_numbers):
+        reasons.append("No unambiguous order quantity detected in speech transcript; enter/verify quantity manually.")
 
     # Flag implausibly large single-line wholesale PCS/carton spikes (e.g. "50" misheard as "450")
     large_nums = [n for n in detected_numbers if float(n) >= 400]
@@ -200,10 +237,13 @@ class FasterWhisperSpeechProvider(SpeechProvider):
             from faster_whisper import WhisperModel
 
             os.makedirs(self.cache_dir, exist_ok=True)
+            workers = max(1, int(getattr(settings, "AI_MAX_CONCURRENT_JOBS", 2)))
             self._model_cache[key] = WhisperModel(
                 self.model_size,
                 device="cpu",
                 compute_type="int8",
+                cpu_threads=2,
+                num_workers=workers,
                 download_root=self.cache_dir,
             )
         return self._model_cache[key]
@@ -233,18 +273,19 @@ class FasterWhisperSpeechProvider(SpeechProvider):
 
         audio_pcm = _decode_audio_to_float32_16k(audio_path)
         model = self._get_model()
-        segments, info = model.transcribe(
-            audio_pcm,
-            language=lang_arg,
-            vad_filter=True,
-            initial_prompt=DOMAIN_INITIAL_PROMPT,
-            beam_size=3,
-            temperature=0.0,
-            condition_on_previous_text=False,
-            no_repeat_ngram_size=3,
-            repetition_penalty=1.15,
-        )
-        seg_list = list(segments)
+        with _WHISPER_SEMAPHORE:
+            segments, info = model.transcribe(
+                audio_pcm,
+                language=lang_arg,
+                vad_filter=True,
+                initial_prompt=DOMAIN_INITIAL_PROMPT,
+                beam_size=3,
+                temperature=0.0,
+                condition_on_previous_text=False,
+                no_repeat_ngram_size=3,
+                repetition_penalty=1.15,
+            )
+            seg_list = list(segments)
         texts = [seg.text.strip() for seg in seg_list if seg.text and seg.text.strip()]
         transcript = " ".join(texts).strip()
         logprobs = [float(seg.avg_logprob) for seg in seg_list if getattr(seg, "avg_logprob", None) is not None]

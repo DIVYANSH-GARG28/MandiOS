@@ -1,8 +1,10 @@
 import hashlib
 import hmac
 import json
+import queue
 import re
 import tempfile
+import threading
 import uuid
 from decimal import Decimal
 from pathlib import Path
@@ -64,18 +66,37 @@ def normalize_ocr_line(text: str) -> str:
 
 
 class _RapidOcrEngine:
-    _instance = None
+    _pool_size = max(1, int(getattr(settings, "AI_MAX_CONCURRENT_JOBS", 2)))
+    _pool: "queue.LifoQueue[Any]" = queue.LifoQueue(maxsize=_pool_size)
+    _pool_lock = threading.Lock()
+    _created_count = 0
+    _semaphore = threading.BoundedSemaphore(_pool_size)
 
     @classmethod
-    def get_engine(cls):
-        if cls._instance is None:
-            from rapidocr_onnxruntime import RapidOCR
+    def _create_engine(cls):
+        from rapidocr_onnxruntime import RapidOCR
 
-            cls._instance = RapidOCR()
-        return cls._instance
+        return RapidOCR()
+
+    @classmethod
+    def acquire_engine(cls):
+        try:
+            return cls._pool.get_nowait()
+        except queue.Empty:
+            with cls._pool_lock:
+                if cls._created_count < cls._pool_size:
+                    cls._created_count += 1
+                    return cls._create_engine()
+            return cls._pool.get()
+
+    @classmethod
+    def release_engine(cls, ocr) -> None:
+        try:
+            cls._pool.put_nowait(ocr)
+        except queue.Full:
+            pass
 
     def extract_lines(self, image_path: Path) -> List[Tuple[str, float]]:
-        ocr = self.get_engine()
         target_path = image_path
         upscaled_tmp: Optional[tempfile.TemporaryDirectory] = None
         try:
@@ -93,11 +114,14 @@ class _RapidOcrEngine:
         except Exception:
             target_path = image_path
 
-        try:
-            result, _ = ocr(str(target_path))
-        finally:
-            if upscaled_tmp is not None:
-                upscaled_tmp.cleanup()
+        with self._semaphore:
+            ocr = self.acquire_engine()
+            try:
+                result, _ = ocr(str(target_path))
+            finally:
+                self.release_engine(ocr)
+                if upscaled_tmp is not None:
+                    upscaled_tmp.cleanup()
 
         lines: List[Tuple[str, float]] = []
         for entry in result or []:
@@ -360,7 +384,14 @@ class IntakeService:
                 user_id=user_id,
                 draft_id=draft_id,
                 selected_warehouse_id=selected_warehouse_id,
+                audio_derived=True,
+                audio_uncertain=bool(stt.requires_numeric_confirmation),
             )
+        )
+        uncertain = (
+            [{"reason": "SPEECH_NUMERIC_REVIEW", "detail": r} for r in stt.uncertainty_reasons]
+            if stt.requires_numeric_confirmation
+            else None
         )
         evt = self._record_event(
             channel="WHATSAPP_VOICE_NOTE",
@@ -368,8 +399,9 @@ class IntakeService:
             user_id=user_id,
             external_message_id=external_message_id,
             confidence=stt.confidence,
+            uncertain_fields=uncertain,
             draft_id=voice_res.draft.draft_id,
-            processing_state="FAILED" if voice_res.step == "FAILED" else "DRAFT_CREATED",
+            processing_state="FAILED" if voice_res.step == "FAILED" else ("NEEDS_REVIEW" if uncertain else "DRAFT_CREATED"),
         )
         return {
             "intake_event_id": evt.id,

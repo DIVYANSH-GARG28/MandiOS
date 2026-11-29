@@ -79,6 +79,7 @@ export interface OrderDraftItem {
   total_price: number;
   gst_amount: number;
   resolved: boolean;
+  quantity_needs_review?: boolean;
   notes?: string;
 }
 
