@@ -122,4 +122,87 @@ test.describe('MandiFlow OS — Live Browser E2E Suite', () => {
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
+
+  test('MR-02..MR-08 regression: 1440px dashboard chart alignment, multi-turn Hinglish repair, atomic CSV rejection, Tally retry, and tablet layout', async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    // 1. 1440x900 Desktop Dashboard & Y-axis clipping verification (DEF-09)
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await page.locator('#login-account').selectOption('owner');
+    await page.locator('#login-pin').fill('9999');
+    await page.getByRole('button', { name: /Authenticate & Continue/i }).click();
+    await expect(page.getByText('Godown Stock & Orders Distribution')).toBeVisible();
+
+    const yAxisCheck = await page.evaluate(() => {
+      const svg = document.querySelector('.recharts-surface');
+      const yAxis = document.querySelector('.recharts-yAxis');
+      if (!svg || !yAxis) return { ok: true, skipped: true };
+      const svgRect = svg.getBoundingClientRect();
+      const yRect = yAxis.getBoundingClientRect();
+      return { ok: yRect.left >= svgRect.left - 1, svgLeft: svgRect.left, yLeft: yRect.left };
+    });
+    expect(yAxisCheck.ok).toBe(true);
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/remediated-dashboard-1440.png`, fullPage: false });
+
+    // 2. Multi-turn Hinglish conversational repair in browser UI (DEF-01 / MR-03)
+    await page.getByRole('button', { name: /Naya Order/i }).first().click();
+    const input = page.locator('input[placeholder*="Hinglish mein type"]');
+
+    await input.fill('Sharma Traders ke liye 10 Philips 18W cool white panel aur 5 Havells 36W batten add karo, Bawana godown se');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText('PHIL-18W-CW-PNL').first()).toBeVisible();
+    await expect(page.getByText('HAVL-36W-CW-BAT').first()).toBeVisible();
+
+    await input.fill('Havells wala item hata do');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText('HAVL-36W-CW-BAT')).toHaveCount(0);
+    await expect(page.getByText('PHIL-18W-CW-PNL').first()).toBeVisible();
+
+    await input.fill('Philips ke 5 aur add karo');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText('15 pcs').first()).toBeVisible();
+
+    await input.fill('Total batao');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.getByText(/Grand Total/i).first()).toBeVisible();
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/remediated-voice-1440.png`, fullPage: false });
+
+    // 3. Atomic negative CSV import rejection in Settings (DEF-03 / DEF-05 / MR-02)
+    await page.getByRole('button', { name: /Settings/i }).first().click();
+    await expect(page.getByText('Wholesale Data Setup & CSV Onboarding')).toBeVisible();
+    await page.getByTestId('csv-upload-inventory').setInputFiles({
+      name: 'bad_negative_inventory.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('product_sku,warehouse_code,on_hand,damaged,blocked\nPHIL-18W-CW-PNL,BAWANA,-10,0,0\n'),
+    });
+    await expect(page.getByText(/Atomic Inventory CSV import failed/i)).toBeVisible();
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/remediated-settings-csv-1440.png`, fullPage: false });
+
+    // 4. Tally Sync screen "Run Due Retries" worker trigger (MR-06)
+    await page.getByRole('button', { name: /Tally Sync/i }).first().click();
+    await page.getByRole('button', { name: /Run Due Retries/i }).click();
+    await expect(page.getByText(/Due retry sweep/i)).toBeVisible();
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/remediated-tally-1440.png`, fullPage: false });
+
+    // 5. Tablet 768x1024 responsive overflow check
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.getByRole('button', { name: /Dashboard/i }).first().click();
+    await expect(page.getByText('MandiFlow OS Terminal')).toBeVisible();
+    const overflowTablet = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+    expect(overflowTablet).toBe(false);
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/remediated-tablet-768.png`, fullPage: false });
+    expect(pageErrors).toEqual([]);
+    const unexpectedConsoleErrors = consoleErrors.filter(
+      (msg) => !msg.includes('status of 400 (Bad Request)')
+    );
+    expect(unexpectedConsoleErrors).toEqual([]);
+  });
 });

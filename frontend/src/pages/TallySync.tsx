@@ -9,6 +9,7 @@ import {
   syncTallyEntry,
   fetchTallyReconciliation,
   reconcileUnknownTallyItem,
+  retryDueTallyEntries,
   downloadTallyXml,
 } from '../services/api';
 
@@ -16,6 +17,7 @@ export const TallySync: React.FC = () => {
   const [queue, setQueue] = useState<TallyQueueItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [retrySummary, setRetrySummary] = useState<string | null>(null);
   const [selectedXml, setSelectedXml] = useState<string | null>(null);
   const [simulateFailure, setSimulateFailure] = useState<boolean>(false);
   const [syncingId, setSyncingId] = useState<number | null>(null);
@@ -69,8 +71,25 @@ export const TallySync: React.FC = () => {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleRetryDue = async () => {
+    setSyncError(null);
+    setRetrySummary(null);
+    try {
+      const res = await retryDueTallyEntries(20);
+      setRetrySummary(`Due retry sweep (${res.mode}): processed ${res.processed}, synced ${res.synced}, failed ${res.failed}`);
+      loadData();
+    } catch (err: any) {
+      setSyncError(err?.message || 'Retry sweep failed');
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {retrySummary && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-bold">
+          {retrySummary}
+        </div>
+      )}
       {syncError && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold flex items-center justify-between">
           <span>{syncError}</span>
@@ -89,19 +108,28 @@ export const TallySync: React.FC = () => {
           </div>
         </div>
 
-        {/* Simulate Failure Toggle */}
-        <div className="flex items-center space-x-2 bg-white px-3 py-1.5 rounded-lg border border-blue-200">
-          <span className="font-semibold text-slate-700">Simulate Network Error:</span>
+        {/* Simulate Failure Toggle + Retry Due */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setSimulateFailure(!simulateFailure)}
-            className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
-              simulateFailure ? 'bg-red-500' : 'bg-slate-300'
-            }`}
+            type="button"
+            onClick={handleRetryDue}
+            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold shadow-xs"
           >
-            <div className={`w-4 h-4 rounded-full bg-white transition-transform ${
-              simulateFailure ? 'translate-x-4' : 'translate-x-0'
-            }`} />
+            Run Due Retries
           </button>
+          <div className="flex items-center space-x-2 bg-white px-3 py-1.5 rounded-lg border border-blue-200">
+            <span className="font-semibold text-slate-700">Simulate Network Error:</span>
+            <button
+              onClick={() => setSimulateFailure(!simulateFailure)}
+              className={`w-9 h-5 rounded-full p-0.5 transition-colors ${
+                simulateFailure ? 'bg-red-500' : 'bg-slate-300'
+              }`}
+            >
+              <div className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                simulateFailure ? 'translate-x-4' : 'translate-x-0'
+              }`} />
+            </button>
+          </div>
         </div>
       </div>
 

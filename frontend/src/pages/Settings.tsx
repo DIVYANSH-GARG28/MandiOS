@@ -489,10 +489,12 @@ export const Settings: React.FC<SettingsProps> = ({
                   <input
                     type="file"
                     accept=".csv"
+                    data-testid={`csv-upload-${card.key}`}
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) handleFileUpload(card.key, f);
+                      e.currentTarget.value = '';
                     }}
                   />
                 </label>

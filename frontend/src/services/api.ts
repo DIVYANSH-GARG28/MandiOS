@@ -458,6 +458,15 @@ export async function fetchTallyReconciliation(): Promise<any> {
   return res.json();
 }
 
+export async function retryDueTallyEntries(maxItems: number = 20): Promise<any> {
+  const res = await apiFetch(`/tally/retry-due?max_items=${maxItems}`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Retry sweep failed' }));
+    throw new Error(err.detail || 'Retry sweep failed');
+  }
+  return res.json();
+}
+
 export async function reconcileUnknownTallyItem(
   queueId: number,
   action: 'MARK_SYNCED_IN_TALLY' | 'RESET_TO_PENDING',
