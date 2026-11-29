@@ -329,14 +329,17 @@ def patch_draft_item(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    return service.validate_and_build_response(
-        draft=draft,
-        raw_text=f"Updated line {line_index + 1}",
-        normalized=f"updated line {line_index + 1}",
-        intent="CORRECTION",
-        rec=rec,
-        user_id=current_user.id,
-    )
+    try:
+        return service.validate_and_build_response(
+            draft=draft,
+            raw_text=f"Updated line {line_index + 1}",
+            normalized=f"updated line {line_index + 1}",
+            intent="CORRECTION",
+            rec=rec,
+            user_id=current_user.id,
+        )
+    except DraftConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 @router.post("/drafts/{draft_id}/items/{line_index}/verify", response_model=VoiceProcessResponse)
@@ -385,14 +388,17 @@ def verify_draft_item_quantity(
             raise HTTPException(status_code=400, detail="Quantity must be greater than zero before verifying.")
         item.quantity_needs_review = False
 
-    return service.validate_and_build_response(
-        draft=draft,
-        raw_text=f"Verified line {line_index + 1}",
-        normalized=f"verified line {line_index + 1}",
-        intent="CORRECTION",
-        rec=rec,
-        user_id=current_user.id,
-    )
+    try:
+        return service.validate_and_build_response(
+            draft=draft,
+            raw_text=f"Verified line {line_index + 1}",
+            normalized=f"verified line {line_index + 1}",
+            intent="CORRECTION",
+            rec=rec,
+            user_id=current_user.id,
+        )
+    except DraftConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 @router.delete("/drafts/{draft_id}/items/{line_index}", response_model=VoiceProcessResponse)
@@ -426,14 +432,17 @@ def delete_draft_item(
 
     draft.items.pop(line_index)
     service = VoiceService(db, distributor_id=dist_id)
-    return service.validate_and_build_response(
-        draft=draft,
-        raw_text=f"Removed line {line_index + 1}",
-        normalized=f"removed line {line_index + 1}",
-        intent="REMOVE_ITEM",
-        rec=rec,
-        user_id=current_user.id,
-    )
+    try:
+        return service.validate_and_build_response(
+            draft=draft,
+            raw_text=f"Removed line {line_index + 1}",
+            normalized=f"removed line {line_index + 1}",
+            intent="REMOVE_ITEM",
+            rec=rec,
+            user_id=current_user.id,
+        )
+    except DraftConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 @router.delete("/drafts/{draft_id}")

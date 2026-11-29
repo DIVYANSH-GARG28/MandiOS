@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -34,14 +35,17 @@ def test_isolated_alembic_migration_upgrade():
             "head",
         ]
         # Pass override via temporary alembic config wrapper or env
-        env = {"PATH": str(backend_dir / ".venv" / "bin") + ":/usr/bin:/bin"}
+        env = os.environ.copy()
+        env["PATH"] = str(backend_dir / ".venv" / "Scripts") + os.pathsep + str(backend_dir / ".venv" / "bin") + os.pathsep + env.get("PATH", "")
+        db_uri = f"sqlite:///{db_file.as_posix()}"
+        env["DATABASE_URL"] = db_uri
         res = subprocess.run(
             [
                 sys.executable,
                 "-c",
                 (
                     "from alembic.config import Config; from alembic import command; "
-                    f"cfg = Config('alembic.ini'); cfg.set_main_option('sqlalchemy.url', 'sqlite:///{db_file}'); "
+                    f"cfg = Config('alembic.ini'); cfg.set_main_option('sqlalchemy.url', '{db_uri}'); "
                     "command.upgrade(cfg, 'head')"
                 ),
             ],

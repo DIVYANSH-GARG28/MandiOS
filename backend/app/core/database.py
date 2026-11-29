@@ -90,7 +90,7 @@ def checkpoint_sqlite_wal() -> None:
     except FileNotFoundError:
         return
     # Separate, non-pooled connection. Never wait on an active reader or writer.
-    with closing(sqlite3.connect(_sqlite_file.as_uri() + "?mode=rw", uri=True, timeout=0, autocommit=True)) as maintenance:
+    with closing(sqlite3.connect(_sqlite_file.as_uri() + "?mode=rw", uri=True, timeout=0, isolation_level=None)) as maintenance:
         busy, frames, checkpointed = maintenance.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
         if not busy and frames == checkpointed:
             maintenance.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()

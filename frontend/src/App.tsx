@@ -172,7 +172,8 @@ export const App: React.FC = () => {
             onOpenHelp={() => setIsWalkthroughOpen(true)}
           />
 
-          <main key={currentUser.id} className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5">
+          <main key={currentUser.id} className="flex-1 lg:pl-64 pb-20 sm:pb-6">
+            <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
             {contextError && (
               <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-bold flex items-center justify-between">
                 <span>{contextError}</span>
@@ -246,6 +247,7 @@ export const App: React.FC = () => {
                 }}
               />
             )}
+            </div>
           </main>
 
           <WalkthroughModal
@@ -264,7 +266,7 @@ export const App: React.FC = () => {
             pendingTallyCount={pendingTallyCount}
           />
 
-          <footer className="bg-white border-t border-slate-200 py-3.5 mt-auto hidden sm:block">
+          <footer className="bg-white border-t border-slate-200 py-3.5 mt-auto hidden sm:block lg:pl-64">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
               <div className="flex items-center space-x-2">
                 <span className="font-extrabold text-slate-800">MandiFlow OS v1.0.0</span>

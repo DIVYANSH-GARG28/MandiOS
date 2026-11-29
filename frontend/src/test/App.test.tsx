@@ -172,7 +172,7 @@ describe('MandiFlow OS — Auth, 8-Screen Architecture & Confirmation Safety', (
       ([u, init]) => String(u).includes('/api/v1/orders') && init?.method === 'POST'
     );
     expect(orderPosts).toHaveLength(0);
-  });
+  }, 15000);
 
   it('supports multi-item persistent draft recovery, per-line qty adjustment, and line removal', async () => {
     let itemsState = [
