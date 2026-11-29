@@ -153,7 +153,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col font-sans">
+    <div className="min-h-screen bg-mandi-canvas text-[#0F172A] flex flex-col font-sans">
       {currentUser ? (
         <>
           <Navigation

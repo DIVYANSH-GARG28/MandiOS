@@ -13,6 +13,13 @@ body {
   background-color: #F8FAFC;
 }
 
+/* Subtle clean B2B SaaS dot-grid canvas */
+.bg-mandi-canvas {
+  background-color: #F8FAFC;
+  background-image: radial-gradient(#CBD5E1 0.85px, transparent 0.85px);
+  background-size: 24px 24px;
+}
+
 /* Custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
