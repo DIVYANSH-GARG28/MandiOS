@@ -119,10 +119,21 @@ DEVANAGARI_WORD_MAP = {
     "पीसेज": "pieces",
     "कार्टन": "carton",
     "पेटी": "peti",
-    "पचास": "50",
-    "सौ": "100",
+    "पचास": "pachaas",
+    "सौ": "sau",
+    "सवा": "sawa",
+    "पौने": "paune",
+    "साढ़े": "sadhe",
+    "साढे": "sadhe",
+    "हज़ार": "hazaar",
+    "हजार": "hazaar",
     "ढाई": "dhai",
     "डेढ़": "dedh",
+    "दो": "do",
+    "बदल": "badal",
+    "हटा": "hata",
+    "भेज": "bhej",
+    "दोबारा": "dobara",
     "बवाना": "bawana",
     "गोदाम": "godown",
     "कूल": "cool",
@@ -158,13 +169,20 @@ PHONETIC_REPLACEMENTS = {
     "bhagirat": "bhagirath",
     "pachas": "pachaas",
     "pichas": "pachaas",
+    "hatado": "hata do",
+    "nikaldo": "nikal do",
+    "badaldo": "badal do",
+    "bhejdo": "bhej do",
+    "kardo": "kar do",
+    "doosre": "dusre",
+    "doosri": "dusri",
 }
 
 
 def normalize_text(text: str) -> str:
     """Clean and normalize transcript for Hindi Devanagari, Hinglish, and regional NCR accents."""
     t = text.translate(DEVANAGARI_DIGITS).lower().strip()
-    for dev, lat in DEVANAGARI_WORD_MAP.items():
+    for dev, lat in sorted(DEVANAGARI_WORD_MAP.items(), key=lambda kv: -len(kv[0])):
         if dev in t:
             t = t.replace(dev, f" {lat} ")
     # Preserve decimal points in numbers like 2.5; strip punctuation elsewhere
@@ -204,6 +222,18 @@ def _is_non_item_action_clause(norm_fragment: str) -> bool:
     return any(m in norm_fragment for m in action_only_markers) or len(norm_fragment.split()) <= 3
 
 
+def _strip_imperative_do(norm_fragment: str) -> str:
+    """Remove Hindi imperative auxiliary 'do' (give/do) without removing numeric 'do' (2)."""
+    s = re.sub(
+        r"\b(kar|hata|nikal|badal|bhej|rehne|check|dikha|bata|laga|rakh|jod|dijiye|cancel|add|remove|change|replace)\s+do\b",
+        r"\1",
+        norm_fragment,
+    )
+    # Remove standalone trailing 'do' only if not part of compound numbers ("paune do", "sawa do", "sadhe do")
+    s = re.sub(r"(?<!paune )(?<!sawa )(?<!sadhe )\bdo$", "", s).strip()
+    return re.sub(r"\s+", " ", s)
+
+
 def split_order_clauses(text: str) -> List[str]:
     """
     Split multi-item transcripts separated by newlines, commas, or Hinglish connectors
@@ -221,10 +251,13 @@ def split_order_clauses(text: str) -> List[str]:
         protected = re.sub(r"\bnahi\s*,", " nahi ", ln, flags=re.IGNORECASE)
         comma_parts = [p.strip() for p in re.split(r",", protected) if p.strip()]
         for part in comma_parts:
-            # Split by Hinglish item joiners only if both/either side suggests multiple items
-            aur_parts = re.split(r"\s+(?:aur|plus|tatha|saath\s+mein|&)\s+", part, flags=re.IGNORECASE)
+            # Do not split additive phrases like "5 aur add karo" or "10 piece aur do"
+            aur_parts = re.split(
+                r"\s+(?:aur(?!\s+(?:add|bhi|jod|karo|kar\s+do|chahiye|banao|de|do|bhej)\b)|plus|tatha|saath\s+mein|&)\s+",
+                part,
+                flags=re.IGNORECASE,
+            )
             if len(aur_parts) > 1:
-                # Recombine if two color words were split ("warm white aur cool white")
                 merged: List[str] = []
                 for sub in aur_parts:
                     sub_clean = sub.strip()
@@ -243,18 +276,39 @@ def split_order_clauses(text: str) -> List[str]:
 
 
 def extract_item_target_hints(text: str) -> Dict[str, Any]:
-    """Identify which existing line item a correction or removal targets."""
+    """Identify which existing line item a correction, removal, or replacement targets."""
     norm = normalize_text(text)
     index_hint: Optional[int] = None
 
     if re.search(r"\b(?:first|1st|pehla|pehli|line\s*1|item\s*1)\b", norm):
         index_hint = 0
-    elif re.search(r"\b(?:second|2nd|doosra|dusra|doosri|line\s*2|item\s*2)\b", norm):
+    elif re.search(r"\b(?:second|2nd|doosra|dusra|dusri|line\s*2|item\s*2)\b", norm):
         index_hint = 1
     elif re.search(r"\b(?:third|3rd|teesra|tisra|line\s*3|item\s*3)\b", norm):
         index_hint = 2
     elif re.search(r"\b(?:last|aakhiri|akhiri)\b", norm):
         index_hint = -1
+
+    target_qty: Optional[QuantityValue] = None
+    target_unit: Optional[str] = None
+    wala_match = re.search(
+        r"\b([a-z0-9.]+(?:\s+[a-z]+)?)\s+(piece|pieces|pcs|nag|peece|pc|carton|cartons|peti|dabba|box|boxes)\s*(?:wala|wali|wale)\b",
+        norm,
+    )
+    if wala_match:
+        qty_token = wala_match.group(1).strip()
+        unit_token = wala_match.group(2).strip()
+        target_unit = UNIT_KEYWORDS.get(unit_token, "PCS")
+        try:
+            target_qty = _coerce_qty(float(qty_token))
+        except ValueError:
+            if qty_token in HINDI_NUMBER_WORDS:
+                target_qty = _coerce_qty(HINDI_NUMBER_WORDS[qty_token])
+            else:
+                # Try last word of multi-word prefix (e.g. "ke do carton wala" -> "do")
+                last_tok = qty_token.split()[-1]
+                if last_tok in HINDI_NUMBER_WORDS:
+                    target_qty = _coerce_qty(HINDI_NUMBER_WORDS[last_tok])
 
     return {
         "index_hint": index_hint,
@@ -262,6 +316,8 @@ def extract_item_target_hints(text: str) -> Dict[str, Any]:
         "category": extract_category(norm),
         "wattage": extract_wattage(norm),
         "color": extract_color_cct(norm),
+        "target_qty": target_qty,
+        "target_unit": target_unit,
     }
 
 
@@ -269,23 +325,23 @@ def extract_intent(text: str) -> str:
     """Determine operational intent from user speech."""
     norm = normalize_text(text)
 
-    if any(k in norm for k in ["order cancel", "cancel order", "cancel karo", "rehne do", "poora cancel"]):
+    if any(k in norm for k in ["order cancel", "cancel order", "cancel karo", "cancel kar do", "rehne do", "poora cancel", "pura cancel"]):
         return "CANCEL"
 
-    if any(k in norm for k in ["hatao", "remove", "nikalo", "delete"]):
+    if any(k in norm for k in ["hatao", "hata do", "remove", "nikalo", "nikal do", "delete", "uda do"]):
         hints = extract_item_target_hints(norm)
-        if hints["index_hint"] is not None or hints["brand"] or hints["category"] or "item" in norm or "line" in norm:
+        if (
+            hints["index_hint"] is not None
+            or hints["brand"]
+            or hints["category"]
+            or hints["target_qty"] is not None
+            or any(tok in norm for tok in ["item", "line", "wala", "wali", "wale"])
+        ):
             return "REMOVE_ITEM"
         return "CANCEL"
 
-    if any(k in norm for k in ["ki jagah", "ke jagah", "instead of", "replace"]):
+    if any(k in norm for k in ["ki jagah", "ke jagah", "instead of", "replace", "badal do", "badlo", "item badal", "item change", "change item"]):
         return "REPLACE_ITEM"
-
-    if re.search(r"\b(\d+(?:\.\d+)?|[a-z]+)\s+nahi\b|\bchange\s+karo\b|\bgalat\s+ho\s+gaya\b|\bwrong\s+quantity\b|\bkar\s+do\b", norm):
-        return "CORRECTION"
-
-    if any(k in norm for k in ["confirm", "haan confirm karo", "confirm order", "ha confirm", "theek hai confirm"]):
-        return "CONFIRM_INTENT"
 
     if any(k in norm for k in ["stock kitna", "kitna maal", "available hai kya", "stock check", "batao kitna stock", "maal pada hai"]):
         return "STOCK_ENQUIRY"
@@ -293,11 +349,35 @@ def extract_intent(text: str) -> str:
     if any(k in norm for k in ["udhaar", "balance check", "credit limit", "hisaab batao", "kitna baaki", "outstanding kitna"]):
         return "BALANCE_ENQUIRY"
 
+    if any(k in norm for k in ["total batao", "total kitna", "bill batao", "bill kitna", "order summary", "summary batao", "draft batao", "kitna hua", "kya total"]):
+        return "ORDER_SUMMARY"
+
     if extract_order_number(text) or any(k in norm for k in ["order status", "sync hua", "kaha tak pahucha", "order number", "order ka status", "status batao"]):
         return "STATUS_CHECK"
 
-    if any(k in norm for k in ["bhi add", "add karo", "ek aur", "aur add", "jodo", "add more"]) or norm.startswith("add "):
+    if any(k in norm for k in ["confirm", "haan confirm karo", "confirm order", "ha confirm", "theek hai confirm"]):
+        return "CONFIRM_INTENT"
+
+    if any(k in norm for k in [
+        "dusre godown", "dusra godown", "other godown", "other warehouse",
+        "dusre warehouse", "dusra warehouse", "alternate warehouse", "alternate godown",
+        "godown change", "warehouse change", "dusri jagah se",
+    ]):
+        return "SWITCH_WAREHOUSE"
+
+    if extract_warehouse_candidate(norm) and not _has_product_cue(norm) and "order" not in norm:
+        qty_chk, _, _ = parse_quantity_and_unit(norm)
+        if qty_chk is None:
+            return "SWITCH_WAREHOUSE"
+
+    if any(k in norm for k in ["bhi add", "add karo", "add kar do", "ek aur", "aur add", "jodo", "add more", "aur jodo"]) or norm.startswith("add "):
         return "ADD_ITEM"
+
+    if re.search(
+        r"\b(\d+(?:\.\d+)?|[a-z]+)\s+nahi\b|\bchange\s+karo\b|\bgalat\s+ho\s+gaya\b|\bwrong\s+quantity\b|(?:\d+(?:\.\d+)?|pieces?|pcs|cartons?|peti)\s+kar\s+do\b",
+        norm,
+    ):
+        return "CORRECTION"
 
     return "CREATE_ORDER"
 
@@ -326,7 +406,7 @@ def parse_quantity_and_unit(text: str) -> Tuple[Optional[QuantityValue], str, Op
     # 1. Check correction pattern first: "50 nahi, 15 pieces" or "pachaas nahi, pandrah pieces"
     correction_match = re.search(r"(\d+(?:\.\d+)?|[a-z]+)\s+nahi\s+(.+)$", norm)
     if correction_match:
-        target_part = correction_match.group(2).strip()
+        target_part = _strip_imperative_do(correction_match.group(2).strip())
         num_m = re.search(r"\b(\d+(?:\.\d+)?)\b", target_part)
         if num_m:
             qty = _coerce_qty(float(num_m.group(1)))
@@ -340,6 +420,7 @@ def parse_quantity_and_unit(text: str) -> Tuple[Optional[QuantityValue], str, Op
     cleaned = re.sub(r"\bso-\d{4}-\d+\b", " ", norm)
     cleaned = re.sub(r"\b\d+\s*(?:watt|watts|w|wat|vat|k|mm|ft|feet|inch|mtr|meter)\b", " ", cleaned)
     cleaned = re.sub(r"\b(?:sector|sec|line|item)\s*\d+\b", " ", cleaned)
+    cleaned = _strip_imperative_do(cleaned)
 
     # 2. Check compound Hindi number phrases (e.g. "dedh sau", "dhai sau", "sadhe teen")
     for phrase, val in sorted(HINDI_NUMBER_WORDS.items(), key=lambda x: -len(x[0])):

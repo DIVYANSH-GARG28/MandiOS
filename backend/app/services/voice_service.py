@@ -233,6 +233,8 @@ class VoiceService:
 
         best_idx = None
         best_score = 0
+        t_qty = hints.get("target_qty")
+        t_unit = hints.get("target_unit")
         for idx, it in enumerate(items):
             score = 0
             if hints["brand"] and it.brand and hints["brand"].lower() == it.brand.lower():
@@ -243,6 +245,11 @@ class VoiceService:
                 score += 2
             if hints["color"] and it.color_cct and hints["color"].lower() == it.color_cct.lower():
                 score += 2
+            if t_qty is not None:
+                if t_unit == "CARTON" and it.cartons is not None and abs(float(it.cartons) - float(t_qty)) < 1e-6:
+                    score += 4
+                elif it.quantity is not None and float(it.quantity) == float(t_qty) and (t_unit is None or t_unit == "PCS"):
+                    score += 3
             if it.sku and it.sku.lower() in norm_text:
                 score += 4
             if score > best_score:
@@ -622,7 +629,55 @@ class VoiceService:
                 draft=draft,
             )
 
-        # 4. Handle Stock Enquiry
+        # 4. Handle Order Summary ("Total batao" / "Bill kitna hua") without altering items
+        if intent == "ORDER_SUMMARY":
+            if not draft.items:
+                return VoiceProcessResponse(
+                    step="PARSING" if draft.customer_id else "IDLE",
+                    speech_response="Abhi draft mein koi item nahi hai.",
+                    transcript=raw_text,
+                    normalized_text=normalized,
+                    intent=intent,
+                    draft=draft,
+                )
+            self.recalculate_draft_totals(draft)
+            item_parts = [
+                " ".join(
+                    p
+                    for p in [
+                        it.brand or "",
+                        f"{it.wattage}W" if it.wattage else "",
+                        it.category or it.sku or "Item",
+                        f"({it.quantity} pcs)",
+                    ]
+                    if p
+                )
+                for it in draft.items
+            ]
+            has_unresolved = any(not it.resolved for it in draft.items)
+            if has_unresolved or not draft.customer_id:
+                persisted = self._persist_draft(draft, draft_rec, req.user_id, "CLARIFICATION", raw_text)
+                return VoiceProcessResponse(
+                    step="CLARIFICATION",
+                    speech_response=(
+                        f"Draft summary ({draft.customer_name or 'Customer pending'}, {draft.warehouse_name or 'Warehouse pending'}): "
+                        f"{'; '.join(item_parts)}. Grand Total ₹{draft.total_amount:,.2f} (abhi kuch items clarify karne baaki hain)."
+                    ),
+                    transcript=raw_text,
+                    normalized_text=normalized,
+                    intent=intent,
+                    draft=persisted,
+                    can_confirm=False,
+                )
+            validated = self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
+            validated.speech_response = (
+                f"{draft.customer_name} ke draft mein {len(draft.items)} item(s) hain ({'; '.join(item_parts)}), "
+                f"Grand Total ₹{validated.draft.total_amount:,.2f} ({draft.warehouse_name}). "
+                + validated.speech_response
+            )
+            return validated
+
+        # 5. Handle Stock Enquiry
         if intent == "STOCK_ENQUIRY":
             prod, prod_cands, reason = self._resolve_single_clause(normalized)
             wh = self.matcher.match_warehouse(extract_warehouse_candidate(normalized))
@@ -746,6 +801,65 @@ class VoiceService:
                 )
             return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
 
+        # 6B. Switch Warehouse ("Dusre godown se bhej do" / "Noida se bhej do")
+        if intent == "SWITCH_WAREHOUSE":
+            if not draft.items:
+                return VoiceProcessResponse(
+                    step="FAILED",
+                    speech_response="Pehle order items add karein, phir godown select karein.",
+                    transcript=raw_text,
+                    normalized_text=normalized,
+                    intent=intent,
+                    draft=draft,
+                )
+            explicit_wh_code = extract_warehouse_candidate(normalized)
+            selected_wh: Optional[Warehouse] = None
+            if explicit_wh_code:
+                selected_wh = self.matcher.match_warehouse(explicit_wh_code)
+            else:
+                other_whs = (
+                    self.db.query(Warehouse)
+                    .filter(
+                        Warehouse.distributor_id == self.distributor_id,
+                        Warehouse.id != (draft.warehouse_id or 0),
+                    )
+                    .all()
+                )
+                req_by_prod: Dict[int, int] = {}
+                for it in draft.items:
+                    if it.resolved and it.product_id:
+                        req_by_prod[it.product_id] = req_by_prod.get(it.product_id, 0) + (it.quantity or 0)
+                best_score = (-1, -1)
+                for cand_wh in other_whs:
+                    full_ok = 1
+                    min_ratio_or_avail = 0
+                    for pid, needed in req_by_prod.items():
+                        st = self.validator.check_stock(pid, needed, cand_wh.id)
+                        if not st["is_sufficient"]:
+                            full_ok = 0
+                        min_ratio_or_avail += min(st["available_stock"], needed)
+                    cand_score = (full_ok, min_ratio_or_avail)
+                    if cand_score > best_score:
+                        best_score = cand_score
+                        selected_wh = cand_wh
+
+            if selected_wh:
+                draft.warehouse_id = selected_wh.id
+                draft.warehouse_name = selected_wh.name
+                draft.warehouse_code = selected_wh.code
+                validated = self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
+                validated.speech_response = f"Warehouse badal kar {selected_wh.name} kar diya gaya hai. {validated.speech_response}"
+                return validated
+
+            return VoiceProcessResponse(
+                step="FAILED",
+                speech_response="Koi doosra godown uplabdh nahi mila.",
+                transcript=raw_text,
+                normalized_text=normalized,
+                intent=intent,
+                draft=draft,
+            )
+
         # 7. Ensure Warehouse & Customer before Item Operations
         self._ensure_warehouse(draft, normalized, req.selected_warehouse_id)
 
@@ -775,54 +889,72 @@ class VoiceService:
                     ],
                 )
 
-        # 8. Resolve Clarification Pending Item First (without overwriting other items)
+        # 8. Resolve Clarification Pending Item First (without overwriting other items or hijacking meta-intents)
         pending_idx = next((idx for idx, it in enumerate(draft.items) if not it.resolved), None)
-        if pending_idx is not None:
+        if pending_idx is not None and intent in ("CREATE_ORDER", "CORRECTION"):
             pending_item = draft.items[pending_idx]
             qty_ans, unit_ans, _ = parse_quantity_and_unit(normalized)
             color_ans = extract_color_cct(normalized)
-            brand_ans = extract_brand(normalized) or pending_item.brand
-            wattage_ans = extract_wattage(normalized) or pending_item.wattage
-            category_ans = extract_category(normalized) or pending_item.category
-
-            prod, prod_cands, reason = self._resolve_single_clause(
-                normalized,
-                eff_brand=brand_ans,
-                eff_wattage=wattage_ans,
-                eff_color=color_ans,
-                eff_category=category_ans,
-                customer_id=draft.customer_id,
+            explicit_brand = extract_brand(normalized)
+            explicit_watt = extract_wattage(normalized)
+            explicit_cat = extract_category(normalized)
+            has_learned_ans = lookup_active_learned_alias(
+                self.db, self.distributor_id, "PRODUCT", normalized, customer_id=draft.customer_id
             )
-            if prod:
-                final_qty = qty_ans if qty_ans is not None else pending_item.quantity
-                final_unit = unit_ans if qty_ans is not None else (pending_item.pack_units or "PCS")
-                try:
-                    draft.items[pending_idx] = self.build_resolved_item(prod, final_qty, final_unit)
-                except ValueError as err:
+            if (
+                qty_ans is not None
+                or color_ans
+                or explicit_brand
+                or explicit_watt
+                or explicit_cat
+                or has_learned_ans
+            ):
+                brand_ans = explicit_brand or pending_item.brand
+                wattage_ans = explicit_watt or pending_item.wattage
+                category_ans = explicit_cat or pending_item.category
+
+                prod, prod_cands, reason = self._resolve_single_clause(
+                    normalized,
+                    eff_brand=brand_ans,
+                    eff_wattage=wattage_ans,
+                    eff_color=color_ans,
+                    eff_category=category_ans,
+                    customer_id=draft.customer_id,
+                )
+                if prod:
+                    if qty_ans is not None:
+                        final_qty, final_unit = qty_ans, unit_ans
+                    elif pending_item.pack_units == "CARTON" and pending_item.cartons:
+                        final_qty, final_unit = pending_item.cartons, "CARTON"
+                    else:
+                        final_qty, final_unit = pending_item.quantity, (pending_item.pack_units or "PCS")
+                    try:
+                        draft.items[pending_idx] = self.build_resolved_item(prod, final_qty, final_unit)
+                    except ValueError as err:
+                        return VoiceProcessResponse(
+                            step="FAILED",
+                            speech_response=str(err),
+                            transcript=raw_text,
+                            normalized_text=normalized,
+                            intent=intent,
+                            draft=draft,
+                        )
+                    return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
+                if reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
+                    pending_item.brand = brand_ans
+                    pending_item.wattage = wattage_ans
+                    pending_item.category = category_ans
+                    speech_msg, opts = self.build_product_clarification(reason, prod_cands, pending_idx)
+                    persisted = self._persist_draft(draft, draft_rec, req.user_id, "CLARIFICATION", raw_text)
                     return VoiceProcessResponse(
-                        step="FAILED",
-                        speech_response=str(err),
+                        step="CLARIFICATION",
+                        speech_response=speech_msg,
                         transcript=raw_text,
                         normalized_text=normalized,
                         intent=intent,
-                        draft=draft,
+                        draft=persisted,
+                        clarifications=opts,
                     )
-                return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
-            if reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
-                pending_item.brand = brand_ans
-                pending_item.wattage = wattage_ans
-                pending_item.category = category_ans
-                speech_msg, opts = self.build_product_clarification(reason, prod_cands, pending_idx)
-                persisted = self._persist_draft(draft, draft_rec, req.user_id, "CLARIFICATION", raw_text)
-                return VoiceProcessResponse(
-                    step="CLARIFICATION",
-                    speech_response=speech_msg,
-                    transcript=raw_text,
-                    normalized_text=normalized,
-                    intent=intent,
-                    draft=persisted,
-                    clarifications=opts,
-                )
 
         # 9. Targeted Quantity/Unit/Product Correction on Existing Resolved Draft
         qty_global, unit_global, _ = parse_quantity_and_unit(normalized)
@@ -857,34 +989,83 @@ class VoiceService:
 
             target_it = draft.items[target_idx]
             if intent == "REPLACE_ITEM":
-                # Resolve new product after "ki jagah" / "instead of"
-                replacement_prod, rep_cands, rep_reason = self._resolve_single_clause(normalized)
-                if replacement_prod:
-                    new_qty = qty_global if qty_global is not None else target_it.quantity
-                    new_unit = unit_global if qty_global is not None else (target_it.pack_units or "PCS")
-                    draft.items[target_idx] = self.build_resolved_item(replacement_prod, new_qty, new_unit)
-                    return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
-                if rep_reason == "CCT_AMBIGUOUS" and rep_cands:
-                    draft.items[target_idx].resolved = False
+                rep_clause = normalized
+                for sep in ("ki jagah", "ke jagah"):
+                    if sep in normalized:
+                        rep_clause = normalized.split(sep, 1)[1].strip() or normalized
+                        break
+                rep_brand = extract_brand(rep_clause)
+                rep_watt = extract_wattage(rep_clause)
+                rep_cat = extract_category(rep_clause)
+                rep_color = extract_color_cct(rep_clause)
+                has_rep_cue = bool(rep_brand or rep_watt or rep_cat or rep_color)
+
+                if not has_rep_cue:
+                    old_desc = " ".join(
+                        p
+                        for p in [
+                            target_it.brand or "",
+                            f"{target_it.wattage}W" if target_it.wattage else "",
+                            target_it.category or target_it.sku or "Item",
+                        ]
+                        if p
+                    )
+                    draft.items[target_idx] = OrderDraftItem(
+                        quantity=target_it.quantity,
+                        pack_units=target_it.pack_units or "PCS",
+                        cartons=target_it.cartons,
+                        resolved=False,
+                    )
+                    self.recalculate_draft_totals(draft)
                     persisted = self._persist_draft(draft, draft_rec, req.user_id, "CLARIFICATION", raw_text)
                     return VoiceProcessResponse(
                         step="CLARIFICATION",
-                        speech_response=f"{rep_cands[0]['brand']} {rep_cands[0]['wattage']}W mein Warm White chahiye ya Cool White?",
+                        speech_response=f"Item #{target_idx + 1} ({old_desc}) ki jagah kaunsa product chahiye? Brand aur wattage boliye.",
                         transcript=raw_text,
                         normalized_text=normalized,
                         intent=intent,
                         draft=persisted,
-                        clarifications=[
-                            ClarificationOption(
-                                field="product",
-                                label=f"{p['brand']} {p['model_name']} ({p['color_cct']})",
-                                value=p["product_id"],
-                                detail=f"SKU: {p['sku']} | Price: ₹{p['price']:.2f}",
-                                confidence=90.0,
-                                item_index=target_idx,
-                            )
-                            for p in rep_cands
-                        ],
+                    )
+
+                replacement_prod, rep_cands, rep_reason = self._resolve_single_clause(
+                    rep_clause,
+                    eff_brand=rep_brand,
+                    eff_wattage=rep_watt,
+                    eff_color=rep_color,
+                    eff_category=rep_cat,
+                    customer_id=draft.customer_id,
+                )
+                if replacement_prod:
+                    if target_it.pack_units == "CARTON" and target_it.cartons:
+                        new_qty, new_unit = target_it.cartons, "CARTON"
+                    else:
+                        new_qty, new_unit = target_it.quantity, (target_it.pack_units or "PCS")
+                    if "ki jagah" in normalized or "ke jagah" in normalized:
+                        q_rep, u_rep, _ = parse_quantity_and_unit(rep_clause)
+                        if q_rep is not None:
+                            new_qty, new_unit = q_rep, u_rep
+                    draft.items[target_idx] = self.build_resolved_item(replacement_prod, new_qty, new_unit)
+                    return self.validate_and_build_response(draft, raw_text, normalized, intent, rec=draft_rec, user_id=req.user_id)
+                if rep_reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and rep_cands:
+                    draft.items[target_idx] = OrderDraftItem(
+                        brand=rep_brand,
+                        category=rep_cat or rep_cands[0].get("category"),
+                        wattage=rep_watt,
+                        quantity=target_it.quantity,
+                        pack_units=target_it.pack_units or "PCS",
+                        cartons=target_it.cartons,
+                        resolved=False,
+                    )
+                    speech_msg, opts = self.build_product_clarification(rep_reason, rep_cands, target_idx)
+                    persisted = self._persist_draft(draft, draft_rec, req.user_id, "CLARIFICATION", raw_text)
+                    return VoiceProcessResponse(
+                        step="CLARIFICATION",
+                        speech_response=speech_msg,
+                        transcript=raw_text,
+                        normalized_text=normalized,
+                        intent=intent,
+                        draft=persisted,
+                        clarifications=opts,
                     )
 
             if qty_global is not None and target_it.product_id:
@@ -966,6 +1147,24 @@ class VoiceService:
                 eff_category=c_cat,
                 customer_id=draft.customer_id,
             )
+
+            if not prod and append_mode and intent == "ADD_ITEM" and c_qty is not None and not has_learned:
+                matching_existing = [
+                    x for x in new_items
+                    if x.resolved and x.product_id
+                    and (not c_brand or (x.brand and x.brand.lower() == c_brand.lower()))
+                    and (not c_watt or x.wattage == c_watt)
+                    and (not c_color or (x.color_cct and x.color_cct.lower() == c_color.lower()))
+                    and (not c_cat or (x.category and c_cat.lower() in x.category.lower()))
+                ]
+                unique_pids = {x.product_id for x in matching_existing}
+                if len(unique_pids) == 1:
+                    existing_line = matching_existing[0]
+                    prod = self.db.query(Product).filter(
+                        Product.id == existing_line.product_id,
+                        Product.distributor_id == self.distributor_id,
+                    ).first()
+                    reason = "DRAFT_CONTEXT_MATCH"
 
             if reason in ("BRAND_AMBIGUOUS", "WATTAGE_AMBIGUOUS", "CCT_AMBIGUOUS") and prod_cands:
                 item_idx = len(new_items)
