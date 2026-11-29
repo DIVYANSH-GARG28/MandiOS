@@ -245,6 +245,9 @@ class ApprovalRequest(Base):
 
 class TallyQueue(Base):
     __tablename__ = "tally_queue"
+    __table_args__ = (
+        UniqueConstraint("order_id", name="uq_tally_queue_order_id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     distributor_id = Column(Integer, ForeignKey("distributors.id"), nullable=False, index=True, default=1)

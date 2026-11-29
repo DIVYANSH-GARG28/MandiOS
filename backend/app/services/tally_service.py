@@ -199,6 +199,11 @@ def generate_tally_sales_order_xml(
 
 
 def enqueue_tally_sync(db: Session, order_id: int, tally_xml: str, distributor_id: int = 1) -> TallyQueue:
+    existing = db.query(TallyQueue).filter(TallyQueue.order_id == order_id).first()
+    if existing:
+        if existing.distributor_id != distributor_id:
+            raise ValueError(f"Order {order_id} belongs to another distributor in Tally queue.")
+        return existing
     entry = TallyQueue(
         distributor_id=distributor_id,
         order_id=order_id,
@@ -346,6 +351,10 @@ def process_tally_queue_item(
             entry.last_error = f"TALLY_CONNECT_ERROR: {type(exc).__name__}"
             entry.next_retry_at = now + timedelta(seconds=_backoff_seconds(entry.attempts))
 
+    if entry.status == "FAILED" and entry.attempts >= settings.TALLY_MAX_RETRY_ATTEMPTS:
+        entry.next_retry_at = None
+        entry.last_error = f"MAX_RETRIES_EXCEEDED ({entry.attempts}): {entry.last_error or 'Tally unreachable'}"
+
     entry.lease_owner = None
     entry.lease_expires_at = None
     entry.version += 1
@@ -426,3 +435,73 @@ def reconcile_unknown_tally_item(
     db.commit()
     db.refresh(entry)
     return entry
+
+
+def run_due_tally_retries(
+    db: Session,
+    *,
+    distributor_id: Optional[int] = None,
+    max_items: int = 20,
+    max_attempts: Optional[int] = None,
+    worker_id: str = "bg-retry-worker",
+    allow_simulation: bool = False,
+) -> Dict[str, Any]:
+    """
+    Bounded automatic retry sweep for due PENDING/FAILED TallyQueue items.
+    Strictly skips UNKNOWN_NEEDS_RECONCILIATION entries and respects backoff schedules.
+    """
+    recovered_leases = recover_stale_tally_leases(db, distributor_id=distributor_id)
+    if settings.TALLY_SIMULATION_MODE and not allow_simulation:
+        return {
+            "recovered_leases": recovered_leases,
+            "processed": 0,
+            "synced": 0,
+            "failed": 0,
+            "unknown": 0,
+            "skipped_conflicts": 0,
+            "mode": "simulation_idle",
+        }
+
+    now = _utcnow_naive()
+    attempt_cap = max_attempts or settings.TALLY_MAX_RETRY_ATTEMPTS
+    q = db.query(TallyQueue).filter(
+        TallyQueue.status.in_(["PENDING", "FAILED"]),
+        TallyQueue.attempts < attempt_cap,
+        or_(TallyQueue.next_retry_at == None, TallyQueue.next_retry_at <= now),  # noqa: E711
+    )
+    if distributor_id is not None:
+        q = q.filter(TallyQueue.distributor_id == distributor_id)
+
+    due_entries = q.order_by(TallyQueue.id.asc()).limit(max_items).all()
+    due_ids = [(e.id, e.distributor_id) for e in due_entries]
+
+    synced = 0
+    failed = 0
+    unknown = 0
+    conflicts = 0
+    for eid, did in due_ids:
+        try:
+            updated = process_tally_queue_item(
+                db,
+                eid,
+                distributor_id=did,
+                worker_id=worker_id,
+            )
+            if updated.status == "SYNCED":
+                synced += 1
+            elif updated.status == "UNKNOWN_NEEDS_RECONCILIATION":
+                unknown += 1
+            else:
+                failed += 1
+        except TallyLeaseConflictError:
+            conflicts += 1
+
+    return {
+        "recovered_leases": recovered_leases,
+        "processed": synced + failed + unknown,
+        "synced": synced,
+        "failed": failed,
+        "unknown": unknown,
+        "skipped_conflicts": conflicts,
+        "mode": "simulation" if settings.TALLY_SIMULATION_MODE else "live_http",
+    }

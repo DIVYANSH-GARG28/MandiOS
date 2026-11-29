@@ -13,6 +13,7 @@ from app.services.tally_service import (
     process_tally_queue_item,
     reconcile_unknown_tally_item,
     recover_stale_tally_leases,
+    run_due_tally_retries,
 )
 
 router = APIRouter(prefix="/tally", tags=["tally"])
@@ -142,6 +143,21 @@ def reconcile_unknown_entry(
         raise HTTPException(status_code=400, detail=msg)
 
 
+@router.post("/retry-due")
+def trigger_due_tally_retries(
+    max_items: int = 20,
+    current_user: User = Depends(require_roles("owner", "accountant")),
+    db: Session = Depends(get_db),
+):
+    return run_due_tally_retries(
+        db,
+        distributor_id=current_user.distributor_id,
+        max_items=max(1, min(100, max_items)),
+        worker_id=f"manual-retry-{current_user.id}",
+        allow_simulation=True,
+    )
+
+
 @router.get("/reconciliation")
 def get_tally_reconciliation(
     current_user: User = Depends(require_roles("owner", "accountant")),
@@ -181,4 +197,7 @@ def get_tally_reconciliation(
         "sync_health_percentage": round((synced / total * 100), 1) if total > 0 else 100.0,
         "endpoint_target": f"{settings.TALLY_ENDPOINT} (Tally XML Broker)",
         "simulation_mode": settings.TALLY_SIMULATION_MODE,
+        "retry_worker_enabled": not settings.TALLY_SIMULATION_MODE,
+        "retry_poll_seconds": settings.TALLY_RETRY_POLL_SECONDS,
+        "max_retry_attempts": settings.TALLY_MAX_RETRY_ATTEMPTS,
     }

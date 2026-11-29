@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     TALLY_SOURCE_STATE: str = "Delhi"
     TALLY_ALLOWLIST_HOSTS: List[str] = ["localhost", "127.0.0.1", "::1"]
     TALLY_TIMEOUT_SECONDS: float = 5.0
+    TALLY_RETRY_POLL_SECONDS: int = 15
+    TALLY_MAX_RETRY_ATTEMPTS: int = 10
 
     # Speech Recognition Defaults
     DEFAULT_SPEECH_LANG: str = "hi-IN"

@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,6 +12,7 @@ from app.core.security import hash_pin, redact_sensitive
 from app.api.endpoints import auth, voice, orders, inventory, customers, approvals, tally, dashboard, settings as settings_endpoint, onboarding, intake, learning, telemetry
 from app.models.models import Distributor, User, Warehouse
 from app.seed_data import seed_database
+from app.services.tally_service import run_due_tally_retries
 
 
 def ensure_initial_owner() -> None:
@@ -40,15 +43,39 @@ def ensure_initial_owner() -> None:
         db.close()
 
 
+async def _tally_background_retry_loop() -> None:
+    poll = max(5, int(settings.TALLY_RETRY_POLL_SECONDS))
+    while True:
+        await asyncio.sleep(poll)
+        if settings.TALLY_SIMULATION_MODE:
+            continue
+        db = SessionLocal()
+        try:
+            run_due_tally_retries(db, worker_id="lifespan-tally-worker")
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_runtime_security(settings)
+    retry_task: asyncio.Task | None = None
     if settings.APP_ENV != "test":
         if settings.ALLOW_DEMO_SEED:
             seed_database()
         else:
             ensure_initial_owner()
-    yield
+        if not settings.TALLY_SIMULATION_MODE:
+            retry_task = asyncio.create_task(_tally_background_retry_loop())
+    try:
+        yield
+    finally:
+        if retry_task is not None:
+            retry_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await retry_task
 
 
 app = FastAPI(
