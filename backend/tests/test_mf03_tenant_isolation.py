@@ -207,7 +207,7 @@ def test_multi_tenant_same_codes_and_strict_isolation():
 
         # Cross-tenant reads & mutations MUST be denied and leave Tenant B unchanged
         assert client.get(f"/api/v1/orders/{b_conf['id']}", headers=a_headers_op).status_code == 404
-        assert client.post(f"/api/v1/orders/{b_conf['id']}/cancel", headers=a_headers_owner).status_code == 400
+        assert client.post(f"/api/v1/orders/{b_conf['id']}/cancel", headers=a_headers_owner).status_code == 404
         assert client.get(f"/api/v1/customers/{t_b['cust_id']}", headers=a_headers_op).status_code == 404
 
         res_cross_inv = client.post(

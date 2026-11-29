@@ -26,6 +26,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WHISPER_MODEL_SIZE=base \
     WHISPER_CACHE_DIR=/home/user/.cache/mandiflow/whisper \
     SEMANTIC_CACHE_DIR=/home/user/.cache/mandiflow/semantic \
+    OMP_NUM_THREADS=2 \
+    OPENBLAS_NUM_THREADS=2 \
+    MKL_NUM_THREADS=2 \
     FRONTEND_DIST_DIR=/app/frontend/dist
 
 # Runtime shared libraries required by opencv-python (RapidOCR), onnxruntime, ctranslate2 (faster-whisper)

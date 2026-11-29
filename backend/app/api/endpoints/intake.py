@@ -7,11 +7,14 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import require_roles, verify_pin
 from app.models.models import ApprovalRequest, IntakeEvent, User
+from app.services.ai_executor import run_cpu_inference
 from app.services.intake_service import (
     DuplicateIntakeError,
     IntakeService,
+    extract_slip_ocr,
     verify_whatsapp_signature,
 )
+from app.services.speech_service import transcribe_uploaded_audio
 from app.services.telemetry_service import upsert_session_event
 from app.services.whatsapp_outbound_service import (
     ActionTokenError,
@@ -110,6 +113,13 @@ async def intake_voice_note(
     content = await file.read()
     service = IntakeService(db, distributor_id=current_user.distributor_id)
     try:
+        service._check_duplicate_message(external_message_id)
+        pre_stt = await run_cpu_inference(
+            transcribe_uploaded_audio,
+            content,
+            file.filename or "note.wav",
+            language_hint=language,
+        )
         res = service.ingest_voice_note(
             audio_bytes=content,
             filename=file.filename or "note.wav",
@@ -118,6 +128,7 @@ async def intake_voice_note(
             external_message_id=external_message_id,
             selected_warehouse_id=selected_warehouse_id,
             draft_id=draft_id,
+            precomputed_stt=pre_stt,
         )
         vr = res["voice_response"]
         upsert_session_event(
@@ -154,6 +165,12 @@ async def intake_slip_ocr(
     content = await file.read()
     service = IntakeService(db, distributor_id=current_user.distributor_id)
     try:
+        service._check_duplicate_message(external_message_id)
+        pre_ocr = await run_cpu_inference(
+            extract_slip_ocr,
+            content,
+            file.filename or "slip.png",
+        )
         res = service.ingest_slip_image(
             image_bytes=content,
             filename=file.filename or "slip.png",
@@ -161,6 +178,7 @@ async def intake_slip_ocr(
             external_message_id=external_message_id,
             selected_warehouse_id=selected_warehouse_id,
             draft_id=draft_id,
+            precomputed_ocr=pre_ocr,
         )
         vr = res["voice_response"]
         upsert_session_event(

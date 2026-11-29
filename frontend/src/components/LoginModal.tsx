@@ -27,9 +27,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   if (!isOpen) return null;
 
-  const effectiveUsername = users.some(u => u.username === selectedUsername)
-    ? selectedUsername
-    : (users[0]?.username || 'operator');
+  const effectiveUsername = users.length > 0
+    ? (users.some(u => u.username === selectedUsername) ? selectedUsername : users[0].username)
+    : (selectedUsername.trim() || 'operator');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,24 +90,31 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
           <div>
             <label htmlFor="login-account" className="font-bold text-slate-700 block mb-1.5">
-              Select Account / Role
+              {users.length > 0 ? 'Select Account / Role' : 'Staff Username'}
             </label>
-            <select
-              id="login-account"
-              value={effectiveUsername}
-              onChange={(e) => setSelectedUsername(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {users.length > 0 ? (
-                users.map(u => (
+            {users.length > 0 ? (
+              <select
+                id="login-account"
+                value={effectiveUsername}
+                onChange={(e) => setSelectedUsername(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                {users.map(u => (
                   <option key={u.id} value={u.username}>
                     {u.full_name} ({u.role.toUpperCase()})
                   </option>
-                ))
-              ) : (
-                <option value="operator">Counter Operator</option>
-              )}
-            </select>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="login-account"
+                type="text"
+                value={selectedUsername}
+                onChange={(e) => setSelectedUsername(e.target.value)}
+                placeholder="Enter username (e.g. operator)"
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            )}
           </div>
 
           <div>

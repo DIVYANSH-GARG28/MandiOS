@@ -14,6 +14,7 @@ from app.schemas.schemas import (
     VoiceProcessRequest,
     VoiceProcessResponse,
 )
+from app.services.ai_executor import run_cpu_inference
 from app.services.learning_service import record_verified_alias
 from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
 from app.services.speech_service import transcribe_uploaded_audio
@@ -53,7 +54,12 @@ async def transcribe_voice_audio(
 ):
     content = await file.read()
     try:
-        result = transcribe_uploaded_audio(content, file.filename or "audio.wav", language_hint=language)
+        result = await run_cpu_inference(
+            transcribe_uploaded_audio,
+            content,
+            file.filename or "audio.wav",
+            language_hint=language,
+        )
         return result.model_dump()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

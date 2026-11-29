@@ -7,7 +7,7 @@ from app.core.security import get_current_user, require_roles
 from app.models.models import Order, OrderDraftRecord, AuditLog, User
 from app.schemas.schemas import OrderRead, OrderCreate, AuditLogRead
 from app.services.learning_service import record_verified_alias
-from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderService
+from app.services.order_service import ConcurrencyConflictError, IdempotencyConflictError, OrderNotFoundError, OrderService
 from app.services.telemetry_service import upsert_session_event
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -202,6 +202,8 @@ def cancel_order(
             user_id=current_user.id,
         )
         return _serialize_order(order)
+    except OrderNotFoundError:
+        raise HTTPException(status_code=404, detail="Order not found")
     except ConcurrencyConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:

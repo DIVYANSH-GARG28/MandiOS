@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     check_login_throttle,
@@ -37,19 +38,30 @@ class BootstrapOwnerRequest(BaseModel):
 
 
 @router.get("/users", response_model=List[UserRead])
-def get_public_user_directory(distributor_code: Optional[str] = None, db: Session = Depends(get_db)):
-    """Non-sensitive active user directory for login selector (never exposes credentials)."""
-    q = db.query(User).filter(User.is_active == True)
-    if distributor_code:
-        dist = db.query(Distributor).filter(Distributor.code == distributor_code.strip().upper()).first()
-        if not dist:
-            return []
-        q = q.filter(User.distributor_id == dist.id)
-    else:
-        first_dist = db.query(Distributor).order_by(Distributor.id.asc()).first()
-        if first_dist:
-            q = q.filter(User.distributor_id == first_dist.id)
-    return q.all()
+def get_public_user_directory(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+    db: Session = Depends(get_db),
+):
+    """Tenant-scoped active staff directory (requires auth in production; demo kiosk defaults cleanly)."""
+    if credentials:
+        current_user = get_current_user(credentials=credentials, db=db)
+        return (
+            db.query(User)
+            .filter(User.is_active == True, User.distributor_id == current_user.distributor_id)
+            .all()
+        )
+
+    if settings.APP_ENV == "production" or (not settings.ALLOW_DEMO_SEED and settings.APP_ENV != "test"):
+        raise HTTPException(status_code=401, detail="Authentication required to list staff accounts.")
+
+    first_dist = db.query(Distributor).order_by(Distributor.id.asc()).first()
+    if not first_dist:
+        return []
+    return (
+        db.query(User)
+        .filter(User.is_active == True, User.distributor_id == first_dist.id)
+        .all()
+    )
 
 
 @router.post("/bootstrap-owner")

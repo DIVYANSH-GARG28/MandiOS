@@ -326,9 +326,10 @@ class IntakeService:
         external_message_id: Optional[str] = None,
         selected_warehouse_id: Optional[int] = None,
         draft_id: Optional[str] = None,
+        precomputed_stt=None,
     ) -> Dict[str, Any]:
         self._check_duplicate_message(external_message_id)
-        stt = transcribe_uploaded_audio(audio_bytes, filename, language_hint=language)
+        stt = precomputed_stt if precomputed_stt is not None else transcribe_uploaded_audio(audio_bytes, filename, language_hint=language)
         if stt.no_speech or not stt.transcript.strip():
             evt = self._record_event(
                 channel="WHATSAPP_VOICE_NOTE",
@@ -385,9 +386,10 @@ class IntakeService:
         external_message_id: Optional[str] = None,
         selected_warehouse_id: Optional[int] = None,
         draft_id: Optional[str] = None,
+        precomputed_ocr: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         self._check_duplicate_message(external_message_id)
-        ocr_res = extract_slip_ocr(image_bytes, filename)
+        ocr_res = precomputed_ocr if precomputed_ocr is not None else extract_slip_ocr(image_bytes, filename)
         extracted_text = ocr_res["extracted_text"]
         if not extracted_text:
             evt = self._record_event(

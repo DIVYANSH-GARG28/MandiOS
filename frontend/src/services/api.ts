@@ -42,6 +42,7 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
   if (
     res.status === 401 &&
     !path.startsWith('/auth/login') &&
+    !path.startsWith('/auth/users') &&
     !path.startsWith('/approvals/action')
   ) {
     setAuthToken(null);
@@ -51,8 +52,8 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
 }
 
 export async function fetchUserDirectory(): Promise<User[]> {
-  const res = await fetch(`${API_BASE}/auth/users`);
-  if (!res.ok) throw new Error('Failed to fetch user directory');
+  const res = await apiFetch('/auth/users');
+  if (!res.ok) return [];
   return res.json();
 }
 

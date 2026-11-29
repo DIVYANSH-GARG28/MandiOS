@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     AUDIO_RETENTION_SECONDS: int = 0
     MAX_AUDIO_UPLOAD_BYTES: int = 15 * 1024 * 1024  # 15 MB
     MAX_IMAGE_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MB
+    AI_MAX_CONCURRENT_JOBS: int = 2
 
     # WhatsApp Live Webhook Adapter (disabled unless configured)
     WHATSAPP_WEBHOOK_ENABLED: bool = False

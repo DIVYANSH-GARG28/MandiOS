@@ -30,6 +30,10 @@ class IdempotencyConflictError(ValueError):
     """Raised when an idempotency key is reused with different payload parameters."""
 
 
+class OrderNotFoundError(LookupError):
+    """Raised when an order does not exist within the authenticated distributor scope."""
+
+
 class ConcurrencyConflictError(ValueError):
     """Raised when optimistic CAS concurrency checks detect a competing modification."""
 
@@ -421,7 +425,7 @@ class OrderService:
                 .first()
             )
             if not order:
-                raise ValueError(f"Order {order_id} not found.")
+                raise OrderNotFoundError("Order not found.")
             if order.status == "CANCELLED":
                 self.db.rollback()
                 return order
