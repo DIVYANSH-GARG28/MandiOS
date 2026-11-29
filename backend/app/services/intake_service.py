@@ -8,12 +8,13 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.models import AuditLog, IntakeEvent
 from app.schemas.schemas import VoiceProcessRequest, VoiceProcessResponse
+from app.services.nlp_parser import extract_brand, extract_category, extract_wattage, parse_quantity_and_unit
 from app.services.speech_service import transcribe_uploaded_audio
 from app.services.voice_service import VoiceService
 
@@ -41,14 +42,25 @@ def clean_whatsapp_multiline_text(raw_text: str) -> str:
 
 
 def normalize_ocr_line(text: str) -> str:
-    """Fix common OCR spacing merges like 'CartonHavells' or '36WBatten' without breaking SKUs."""
-    s = text.strip()
-    if "-" in s and s.upper() == s:
-        return s
-    s = re.sub(r"([a-z])([A-Z])", r"\1 \2", s)
-    s = re.sub(r"(\d+[wW])([A-Za-z])", r"\1 \2", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
+    """Fix common OCR spacing merges like '40Havells', '25Philips18WPanel' without breaking SKUs."""
+    s = re.sub(r"^[-*•]+\s*", "", text.strip())
+    if not s:
+        return ""
+
+    out_tokens: List[str] = []
+    for tok in s.split():
+        # Preserve canonical hyphenated SKUs/IDs like PHIL-18W-CW-PNL or SO-2026-00001
+        if "-" in tok and re.match(r"^[A-Z0-9-]+$", tok):
+            out_tokens.append(tok)
+            continue
+        t = re.sub(r"([a-z])([A-Z])", r"\1 \2", tok)
+        t = re.sub(r"([A-Z]{2,})([A-Z][a-z]+)", r"\1 \2", t)
+        t = re.sub(r"(\d+[wW])([A-Za-z])", r"\1 \2", t)
+        t = re.sub(r"(\d+)(?!(?:w|W|k|K|st|nd|rd|th)\b)([A-Za-z]{2,})", r"\1 \2", t)
+        t = re.sub(r"([A-Za-z]{2,})(\d+)", r"\1 \2", t)
+        out_tokens.append(t)
+
+    return re.sub(r"\s+", " ", " ".join(out_tokens)).strip()
 
 
 class _RapidOcrEngine:
@@ -64,7 +76,29 @@ class _RapidOcrEngine:
 
     def extract_lines(self, image_path: Path) -> List[Tuple[str, float]]:
         ocr = self.get_engine()
-        result, _ = ocr(str(image_path))
+        target_path = image_path
+        upscaled_tmp: Optional[tempfile.TemporaryDirectory] = None
+        try:
+            with Image.open(image_path) as im:
+                im_fixed = ImageOps.exif_transpose(im)
+                w, h = im_fixed.size
+                if min(w, h) < 550 or im_fixed is not im:
+                    upscaled_tmp = tempfile.TemporaryDirectory(prefix="mf_ocr_pre_")
+                    scale = 2 if min(w, h) < 550 else 1
+                    if scale > 1:
+                        im_fixed = im_fixed.resize((w * scale, h * scale), Image.Resampling.LANCZOS)
+                    pre_path = Path(upscaled_tmp.name) / "pre.png"
+                    im_fixed.convert("RGB").save(pre_path, format="PNG")
+                    target_path = pre_path
+        except Exception:
+            target_path = image_path
+
+        try:
+            result, _ = ocr(str(target_path))
+        finally:
+            if upscaled_tmp is not None:
+                upscaled_tmp.cleanup()
+
         lines: List[Tuple[str, float]] = []
         for entry in result or []:
             text = normalize_ocr_line(str(entry[1]))
@@ -117,22 +151,61 @@ def extract_slip_ocr(content: bytes, filename: str) -> Dict[str, Any]:
 
     uncertain_fields: List[Dict[str, Any]] = []
     structured_lines: List[Dict[str, Any]] = []
-    for idx, (text, conf) in enumerate(raw_lines):
+    normalized_pairs: List[Tuple[str, float]] = []
+    for idx, (raw_text, conf) in enumerate(raw_lines):
+        text = normalize_ocr_line(str(raw_text))
+        if not text:
+            continue
+        normalized_pairs.append((text, conf))
         low = conf < LOW_OCR_CONFIDENCE_THRESHOLD
-        structured_lines.append({"line": idx + 1, "text": text, "confidence": round(conf, 3), "uncertain": low})
+        has_product_cue = bool(extract_brand(text) or extract_category(text) or extract_wattage(text))
+        qty_val, _, _ = parse_quantity_and_unit(text)
+        missing_or_zero_qty = has_product_cue and (qty_val is None or qty_val <= 0)
+        high_qty_spike = has_product_cue and qty_val is not None and float(qty_val) >= 400
+
+        line_uncertain = low or missing_or_zero_qty or high_qty_spike
+        structured_lines.append({"line": len(normalized_pairs), "text": text, "confidence": round(conf, 3), "uncertain": line_uncertain})
         if low:
             uncertain_fields.append(
                 {
-                    "line": idx + 1,
+                    "line": len(normalized_pairs),
                     "text": text,
                     "confidence": round(conf, 3),
                     "reason": "LOW_OCR_CONFIDENCE",
                 }
             )
+        elif missing_or_zero_qty:
+            uncertain_fields.append(
+                {
+                    "line": len(normalized_pairs),
+                    "text": text,
+                    "confidence": round(conf, 3),
+                    "reason": "MISSING_OR_ZERO_QUANTITY",
+                    "detail": f"Product line missing readable positive quantity: '{text}'.",
+                }
+            )
+        elif high_qty_spike:
+            uncertain_fields.append(
+                {
+                    "line": len(normalized_pairs),
+                    "text": text,
+                    "confidence": round(conf, 3),
+                    "reason": "HIGH_QUANTITY_CHECK",
+                    "detail": f"Unusually large quantity ({qty_val}) extracted; verify slip before confirmation.",
+                }
+            )
 
-    mean_conf = sum(c for _, c in raw_lines) / len(raw_lines)
+    if not normalized_pairs:
+        return {
+            "extracted_text": "",
+            "lines": [],
+            "mean_confidence": 0.0,
+            "uncertain_fields": [{"reason": "NO_TEXT_DETECTED", "detail": "Slip image unreadable; manual typing recommended."}],
+        }
+
+    mean_conf = sum(c for _, c in normalized_pairs) / len(normalized_pairs)
     return {
-        "extracted_text": "\n".join(t for t, _ in raw_lines),
+        "extracted_text": "\n".join(t for t, _ in normalized_pairs),
         "lines": structured_lines,
         "mean_confidence": round(mean_conf * 100.0, 2),
         "uncertain_fields": uncertain_fields,
@@ -336,15 +409,27 @@ class IntakeService:
                 selected_warehouse_id=selected_warehouse_id,
             )
         )
+        uncertain = list(ocr_res["uncertain_fields"])
+        if any((it.quantity or 0) <= 0 for it in voice_res.draft.items) and not any(
+            u.get("reason") in ("LOW_OCR_CONFIDENCE", "MISSING_OR_ZERO_QUANTITY") for u in uncertain
+        ):
+            uncertain.append(
+                {
+                    "reason": "MISSING_OR_ZERO_QUANTITY",
+                    "detail": "One or more parsed slip items have 0 or unclear quantity; verify before confirming.",
+                }
+            )
+        ocr_res["uncertain_fields"] = uncertain
+        proc_state = "FAILED" if voice_res.step == "FAILED" else ("NEEDS_REVIEW" if uncertain else "DRAFT_CREATED")
         evt = self._record_event(
             channel="SLIP_OCR",
             extracted_text=extracted_text,
             user_id=user_id,
             external_message_id=external_message_id,
             confidence=ocr_res["mean_confidence"],
-            uncertain_fields=ocr_res["uncertain_fields"],
+            uncertain_fields=uncertain,
             draft_id=voice_res.draft.draft_id,
-            processing_state="FAILED" if voice_res.step == "FAILED" else "DRAFT_CREATED",
+            processing_state=proc_state,
         )
         return {
             "intake_event_id": evt.id,
