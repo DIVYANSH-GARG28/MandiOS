@@ -1,7 +1,48 @@
 from decimal import Decimal
 from typing import Dict, Any, List, Optional, Tuple
+from sqlalchemy import update
 from sqlalchemy.orm import Session
-from app.models.models import Customer, Product, Warehouse, Inventory
+from app.core.database import begin_immediate_write
+from app.models.models import Customer, Product, Warehouse, Inventory, AuditLog
+
+
+class InventoryInvariantError(ValueError):
+    """Raised when an inventory mutation would violate non-negative stock invariants."""
+
+
+def validate_inventory_state(
+    on_hand: int,
+    reserved: int,
+    damaged: int,
+    blocked: int,
+    *,
+    require_cover_reserved: bool = False,
+    context: str = "inventory",
+) -> None:
+    """Enforce non-negative buckets, damaged+blocked <= on_hand, and optional reservation coverage."""
+    for name, value in (
+        ("on_hand", on_hand),
+        ("reserved", reserved),
+        ("damaged", damaged),
+        ("blocked", blocked),
+    ):
+        if value < 0:
+            raise InventoryInvariantError(
+                f"Invalid {context}: {name} ({value}) cannot be negative."
+            )
+    unusable = damaged + blocked
+    if on_hand < unusable:
+        raise InventoryInvariantError(
+            f"Invalid {context}: on_hand ({on_hand}) cannot be less than "
+            f"damaged ({damaged}) + blocked ({blocked}) = {unusable}."
+        )
+    if require_cover_reserved:
+        committed = reserved + unusable
+        if on_hand < committed:
+            raise InventoryInvariantError(
+                f"Invalid {context}: on_hand ({on_hand}) cannot be less than "
+                f"reserved ({reserved}) + damaged ({damaged}) + blocked ({blocked}) = {committed}."
+            )
 
 class ValidationService:
     def __init__(self, db: Session, distributor_id: int = 1):
@@ -177,3 +218,123 @@ class ValidationService:
             messages.append("Credit verified hai.")
 
         return all_valid, messages, stock_status, credit_res
+
+    def apply_inventory_adjustment(
+        self,
+        *,
+        product_id: int,
+        warehouse_id: int,
+        on_hand_delta: int = 0,
+        damaged_delta: int = 0,
+        blocked_delta: int = 0,
+        actor_id: Optional[int] = None,
+        reason: Optional[str] = None,
+    ) -> Inventory:
+        """
+        Atomically validate and apply manual inventory bucket deltas.
+        Rejects any transition producing negative buckets or commitments > on_hand.
+        """
+        begin_immediate_write(self.db)
+        prod = (
+            self.db.query(Product)
+            .filter(Product.id == product_id, Product.distributor_id == self.distributor_id)
+            .first()
+        )
+        wh = (
+            self.db.query(Warehouse)
+            .filter(Warehouse.id == warehouse_id, Warehouse.distributor_id == self.distributor_id)
+            .first()
+        )
+        if not prod or not wh:
+            raise LookupError("Product or warehouse not found in this distributor.")
+
+        inv = (
+            self.db.query(Inventory)
+            .filter(
+                Inventory.distributor_id == self.distributor_id,
+                Inventory.product_id == product_id,
+                Inventory.warehouse_id == warehouse_id,
+            )
+            .with_for_update()
+            .first()
+        )
+
+        if not inv:
+            new_on_hand = on_hand_delta
+            new_damaged = damaged_delta
+            new_blocked = blocked_delta
+            validate_inventory_state(
+                new_on_hand,
+                0,
+                new_damaged,
+                new_blocked,
+                context=f"SKU {prod.sku} adjustment",
+            )
+            inv = Inventory(
+                distributor_id=self.distributor_id,
+                product_id=product_id,
+                warehouse_id=warehouse_id,
+                on_hand=new_on_hand,
+                reserved=0,
+                damaged=new_damaged,
+                blocked=new_blocked,
+            )
+            self.db.add(inv)
+            self.db.flush()
+            before_state = {"on_hand": 0, "reserved": 0, "damaged": 0, "blocked": 0}
+        else:
+            before_state = {
+                "on_hand": inv.on_hand,
+                "reserved": inv.reserved,
+                "damaged": inv.damaged,
+                "blocked": inv.blocked,
+            }
+            new_on_hand = inv.on_hand + on_hand_delta
+            new_damaged = inv.damaged + damaged_delta
+            new_blocked = inv.blocked + blocked_delta
+            validate_inventory_state(
+                new_on_hand,
+                inv.reserved,
+                new_damaged,
+                new_blocked,
+                require_cover_reserved=(on_hand_delta < 0),
+                context=f"SKU {prod.sku} adjustment",
+            )
+            cas = self.db.execute(
+                update(Inventory)
+                .where(Inventory.id == inv.id, Inventory.version == inv.version)
+                .values(
+                    on_hand=new_on_hand,
+                    damaged=new_damaged,
+                    blocked=new_blocked,
+                    version=Inventory.version + 1,
+                )
+            )
+            if cas.rowcount != 1:
+                self.db.rollback()
+                raise RuntimeError("Inventory changed concurrently. Retry adjustment.")
+            self.db.expire(inv)
+            inv = (
+                self.db.query(Inventory)
+                .filter(Inventory.id == inv.id, Inventory.distributor_id == self.distributor_id)
+                .first()
+            )
+
+        self.db.add(
+            AuditLog(
+                distributor_id=self.distributor_id,
+                entity_type="INVENTORY",
+                entity_id=inv.id,
+                action="INVENTORY_ADJUSTED",
+                user_id=actor_id,
+                details=(
+                    f"Product {product_id} WH {warehouse_id} "
+                    f"before=({before_state['on_hand']},{before_state['reserved']},{before_state['damaged']},{before_state['blocked']}) "
+                    f"after=({inv.on_hand},{inv.reserved},{inv.damaged},{inv.blocked})"
+                    + (f" reason={reason}" if reason else "")
+                ),
+            )
+        )
+        self.db.commit()
+        self.db.refresh(inv)
+        return inv

@@ -1,14 +1,15 @@
 import io
 import csv
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import begin_immediate_write, get_db
 from app.core.security import get_current_user, require_roles
 from app.models.models import Product, Customer, Warehouse, Inventory, User, Order, OrderItem, OrderDraftRecord, IntakeEvent, LearnedAlias, WhatsAppActionToken, OrderSessionEvent, IncidentReport, ApprovalRequest, TallyQueue, AuditLog
+from app.services.validation_service import InventoryInvariantError, validate_inventory_state
 from app.seed_data import seed_database
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
@@ -28,8 +29,97 @@ class CSVImportResult(BaseModel):
     updated_count: int = 0
     skipped_count: int
     preview: bool = False
+    mode: str = "atomic"
+    rolled_back: bool = False
     preview_rows: List[Dict[str, Any]] = []
     errors: List[str]
+
+
+def _parse_non_negative_int(
+    raw: Optional[str],
+    field_name: str,
+    default: Optional[int] = 0,
+) -> Optional[int]:
+    txt = (raw or "").strip()
+    if not txt:
+        return default
+    try:
+        val = int(txt)
+    except ValueError as exc:
+        raise ValueError(f"'{field_name}' must be a valid integer (got '{txt}').") from exc
+    if val < 0:
+        raise ValueError(f"'{field_name}' ({val}) cannot be negative.")
+    return val
+
+
+def _parse_non_negative_decimal(
+    raw: Optional[str],
+    field_name: str,
+    default: str,
+) -> Decimal:
+    txt = (raw or "").strip() or default
+    try:
+        val = Decimal(txt)
+    except InvalidOperation as exc:
+        raise ValueError(f"'{field_name}' must be numeric (got '{txt}').") from exc
+    if val < Decimal("0"):
+        raise ValueError(f"'{field_name}' ({val}) cannot be negative.")
+    return val
+
+
+def _validate_csv_headers(
+    reader: csv.DictReader,
+    required_headers: set[str],
+    entity_label: str,
+) -> Optional[str]:
+    headers = {h.strip() for h in (reader.fieldnames or []) if h}
+    if not headers:
+        return f"{entity_label} CSV is empty or missing headers."
+    missing = sorted(required_headers - headers)
+    if missing:
+        return f"Missing required {entity_label} CSV column(s): {', '.join(missing)}."
+    return None
+
+
+def _finalize_csv_transaction(
+    *,
+    db: Session,
+    distributor_id: int,
+    actor_id: int,
+    entity: str,
+    atomic: bool,
+    preview: bool,
+    errors: List[str],
+    imported: int,
+    updated: int,
+    skipped: int,
+) -> str:
+    if preview:
+        db.rollback()
+        return "preview"
+    if errors and atomic:
+        db.rollback()
+        summary = "; ".join(errors[:5])
+        raise HTTPException(
+            status_code=400,
+            detail=f"Atomic {entity} CSV import failed ({len(errors)} error(s), 0 rows committed): {summary}",
+        )
+    if errors and not atomic:
+        db.add(
+            AuditLog(
+                distributor_id=distributor_id,
+                entity_type="CSV_IMPORT",
+                entity_id=distributor_id,
+                action="CSV_PARTIAL_IMPORT",
+                user_id=actor_id,
+                details=(
+                    f"{entity} partial import committed imported={imported}, updated={updated}, "
+                    f"skipped={skipped}, errors={len(errors)}"
+                ),
+            )
+        )
+    db.commit()
+    return "partial" if not atomic else "atomic"
 
 @router.get("/status")
 def get_onboarding_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -110,89 +200,119 @@ async def import_products_csv(
     file: UploadFile = File(...),
     preview: bool = False,
     upsert: bool = False,
+    atomic: bool = True,
     owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
     did = owner.distributor_id
     reader = await _read_csv_upload(file)
-    errors = []
-    preview_rows = []
+    errors: List[str] = []
+    preview_rows: List[Dict[str, Any]] = []
     imported = 0
     updated = 0
     skipped = 0
     total = 0
+    seen_skus: set[str] = set()
 
-    for idx, row in enumerate(reader, start=2):
-        total += 1
-        sku = (row.get("sku") or "").strip()
-        brand = (row.get("brand") or "").strip()
-        model_name = (row.get("model_name") or "").strip()
+    header_err = _validate_csv_headers(reader, {"sku", "brand", "model_name"}, "Products")
+    if header_err:
+        errors.append(header_err)
+    else:
+        if not preview:
+            begin_immediate_write(db)
+        for idx, row in enumerate(reader, start=2):
+            total += 1
+            sku = (row.get("sku") or "").strip()
+            brand = (row.get("brand") or "").strip()
+            model_name = (row.get("model_name") or "").strip()
 
-        if not sku or not brand or not model_name:
-            errors.append(f"Row {idx}: Missing mandatory sku, brand, or model_name.")
-            skipped += 1
-            continue
+            if not sku or not brand or not model_name:
+                errors.append(f"Row {idx}: Missing mandatory sku, brand, or model_name.")
+                skipped += 1
+                continue
 
-        existing = db.query(Product).filter(Product.distributor_id == did, Product.sku == sku).first()
-        if existing and not upsert:
-            skipped += 1
-            if len(preview_rows) < 20:
-                preview_rows.append({"row": idx, "sku": sku, "brand": brand, "action": "SKIP_EXISTING"})
-            continue
+            if sku in seen_skus:
+                errors.append(f"Row {idx} ({sku}): Duplicate sku '{sku}' inside uploaded CSV.")
+                skipped += 1
+                continue
+            seen_skus.add(sku)
 
-        try:
-            watt_val = int(row["wattage"]) if row.get("wattage") and row["wattage"].strip().isdigit() else None
-            cct_val = (row.get("color_cct") or "").strip() or None
-            pack_val = int(row["pack_size"]) if row.get("pack_size") and row["pack_size"].strip().isdigit() else 20
-            price_val = Decimal(row.get("base_price", "100.00").strip() or "100.00")
-            gst_val = Decimal(row.get("gst_rate", "18.00").strip() or "18.00")
-            reorder_val = int(row.get("reorder_level", "30").strip() or "30")
-            alias_val = (row.get("aliases") or "").strip() or None
-            cat_val = (row.get("category") or "Lighting").strip()
-
-            if existing:
-                if not preview:
-                    existing.brand = brand
-                    existing.category = cat_val
-                    existing.model_name = model_name
-                    existing.wattage = watt_val
-                    existing.color_cct = cct_val
-                    existing.pack_size = pack_val
-                    existing.base_price = price_val
-                    existing.gst_rate = gst_val
-                    existing.reorder_level = reorder_val
-                    if alias_val is not None:
-                        existing.aliases = alias_val
-                updated += 1
+            existing = db.query(Product).filter(Product.distributor_id == did, Product.sku == sku).first()
+            if existing and not upsert:
+                skipped += 1
                 if len(preview_rows) < 20:
-                    preview_rows.append({"row": idx, "sku": sku, "brand": brand, "price": float(price_val), "action": "UPDATE"})
-            else:
-                if not preview:
-                    prod = Product(
-                        distributor_id=did,
-                        sku=sku,
-                        brand=brand,
-                        category=cat_val,
-                        model_name=model_name,
-                        wattage=watt_val,
-                        color_cct=cct_val,
-                        pack_size=pack_val,
-                        unit="PCS",
-                        base_price=price_val,
-                        gst_rate=gst_val,
-                        reorder_level=reorder_val,
-                        aliases=alias_val,
-                    )
-                    db.add(prod)
-                imported += 1
-                if len(preview_rows) < 20:
-                    preview_rows.append({"row": idx, "sku": sku, "brand": brand, "price": float(price_val), "action": "INSERT"})
-        except Exception as e:
-            errors.append(f"Row {idx} ({sku}): {str(e)}")
-            skipped += 1
+                    preview_rows.append({"row": idx, "sku": sku, "brand": brand, "action": "SKIP_EXISTING"})
+                continue
 
-    if not preview:
-        db.commit()
+            try:
+                watt_val = _parse_non_negative_int(row.get("wattage"), "wattage", default=None)
+                cct_val = (row.get("color_cct") or "").strip() or None
+                pack_val = _parse_non_negative_int(row.get("pack_size"), "pack_size", default=20)
+                if pack_val is not None and pack_val <= 0:
+                    raise ValueError("'pack_size' must be greater than 0.")
+                price_val = _parse_non_negative_decimal(row.get("base_price"), "base_price", "100.00")
+                if price_val <= Decimal("0"):
+                    raise ValueError("'base_price' must be greater than 0.")
+                gst_val = _parse_non_negative_decimal(row.get("gst_rate"), "gst_rate", "18.00")
+                if gst_val > Decimal("100"):
+                    raise ValueError("'gst_rate' cannot exceed 100.")
+                reorder_val = _parse_non_negative_int(row.get("reorder_level"), "reorder_level", default=30)
+                alias_val = (row.get("aliases") or "").strip() or None
+                cat_val = (row.get("category") or "Lighting").strip() or "Lighting"
+
+                if existing:
+                    if not preview:
+                        existing.brand = brand
+                        existing.category = cat_val
+                        existing.model_name = model_name
+                        existing.wattage = watt_val
+                        existing.color_cct = cct_val
+                        existing.pack_size = pack_val
+                        existing.base_price = price_val
+                        existing.gst_rate = gst_val
+                        existing.reorder_level = reorder_val
+                        if alias_val is not None:
+                            existing.aliases = alias_val
+                    updated += 1
+                    if len(preview_rows) < 20:
+                        preview_rows.append({"row": idx, "sku": sku, "brand": brand, "price": float(price_val), "action": "UPDATE"})
+                else:
+                    if not preview:
+                        prod = Product(
+                            distributor_id=did,
+                            sku=sku,
+                            brand=brand,
+                            category=cat_val,
+                            model_name=model_name,
+                            wattage=watt_val,
+                            color_cct=cct_val,
+                            pack_size=pack_val,
+                            unit="PCS",
+                            base_price=price_val,
+                            gst_rate=gst_val,
+                            reorder_level=reorder_val,
+                            aliases=alias_val,
+                        )
+                        db.add(prod)
+                    imported += 1
+                    if len(preview_rows) < 20:
+                        preview_rows.append({"row": idx, "sku": sku, "brand": brand, "price": float(price_val), "action": "INSERT"})
+            except Exception as e:
+                errors.append(f"Row {idx} ({sku}): {str(e)}")
+                skipped += 1
+
+    mode = _finalize_csv_transaction(
+        db=db,
+        distributor_id=did,
+        actor_id=owner.id,
+        entity="Products",
+        atomic=atomic,
+        preview=preview,
+        errors=errors,
+        imported=imported,
+        updated=updated,
+        skipped=skipped,
+    )
     return CSVImportResult(
         entity="Products",
         total_rows=total,
@@ -200,6 +320,8 @@ async def import_products_csv(
         updated_count=updated,
         skipped_count=skipped,
         preview=preview,
+        mode=mode,
+        rolled_back=False,
         preview_rows=preview_rows,
         errors=errors[:10],
     )
@@ -209,87 +331,113 @@ async def import_customers_csv(
     file: UploadFile = File(...),
     preview: bool = False,
     upsert: bool = False,
+    atomic: bool = True,
     owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
     did = owner.distributor_id
     reader = await _read_csv_upload(file)
-    errors = []
-    preview_rows = []
+    errors: List[str] = []
+    preview_rows: List[Dict[str, Any]] = []
     imported = 0
     updated = 0
     skipped = 0
     total = 0
+    seen_codes: set[str] = set()
 
-    for idx, row in enumerate(reader, start=2):
-        total += 1
-        code = (row.get("code") or "").strip()
-        name = (row.get("name") or "").strip()
-        phone = (row.get("phone") or "").strip()
+    header_err = _validate_csv_headers(reader, {"code", "name", "phone"}, "Customers")
+    if header_err:
+        errors.append(header_err)
+    else:
+        if not preview:
+            begin_immediate_write(db)
+        for idx, row in enumerate(reader, start=2):
+            total += 1
+            code = (row.get("code") or "").strip()
+            name = (row.get("name") or "").strip()
+            phone = (row.get("phone") or "").strip()
 
-        if not code or not name or not phone:
-            errors.append(f"Row {idx}: Missing mandatory code, name, or phone.")
-            skipped += 1
-            continue
+            if not code or not name or not phone:
+                errors.append(f"Row {idx}: Missing mandatory code, name, or phone.")
+                skipped += 1
+                continue
 
-        existing = db.query(Customer).filter(Customer.distributor_id == did, Customer.code == code).first()
-        if existing and not upsert:
-            skipped += 1
-            if len(preview_rows) < 20:
-                preview_rows.append({"row": idx, "code": code, "name": name, "action": "SKIP_EXISTING"})
-            continue
+            if code in seen_codes:
+                errors.append(f"Row {idx} ({code}): Duplicate customer code '{code}' inside uploaded CSV.")
+                skipped += 1
+                continue
+            seen_codes.add(code)
 
-        try:
-            limit_val = Decimal(row.get("credit_limit", "100000.00").strip() or "100000.00")
-            bal_val = Decimal(row.get("outstanding_balance", "0.00").strip() or "0.00")
-            city_val = (row.get("city") or "Delhi").strip()
-            state_val = (row.get("state") or "Delhi").strip()
-            gstin_val = (row.get("gstin") or "").strip() or None
-            tier_val = (row.get("tier") or "A").strip()
-            terms_val = (row.get("payment_terms") or "15_days").strip()
-            alias_val = (row.get("alias_names") or "").strip() or None
-
-            if existing:
-                if not preview:
-                    existing.name = name
-                    existing.phone = phone
-                    existing.gstin = gstin_val
-                    existing.city = city_val
-                    existing.state = state_val
-                    existing.credit_limit = limit_val
-                    existing.tier = tier_val
-                    existing.payment_terms = terms_val
-                    if alias_val is not None:
-                        existing.alias_names = alias_val
-                updated += 1
+            existing = db.query(Customer).filter(Customer.distributor_id == did, Customer.code == code).first()
+            if existing and not upsert:
+                skipped += 1
                 if len(preview_rows) < 20:
-                    preview_rows.append({"row": idx, "code": code, "name": name, "action": "UPDATE"})
-            else:
-                if not preview:
-                    cust = Customer(
-                        distributor_id=did,
-                        code=code,
-                        name=name,
-                        phone=phone,
-                        gstin=gstin_val,
-                        city=city_val,
-                        state=state_val,
-                        credit_limit=limit_val,
-                        outstanding_balance=bal_val,
-                        tier=tier_val,
-                        payment_terms=terms_val,
-                        alias_names=alias_val,
-                    )
-                    db.add(cust)
-                imported += 1
-                if len(preview_rows) < 20:
-                    preview_rows.append({"row": idx, "code": code, "name": name, "action": "INSERT"})
-        except Exception as e:
-            errors.append(f"Row {idx} ({code}): {str(e)}")
-            skipped += 1
+                    preview_rows.append({"row": idx, "code": code, "name": name, "action": "SKIP_EXISTING"})
+                continue
 
-    if not preview:
-        db.commit()
+            try:
+                limit_val = _parse_non_negative_decimal(row.get("credit_limit"), "credit_limit", "100000.00")
+                bal_val = _parse_non_negative_decimal(row.get("outstanding_balance"), "outstanding_balance", "0.00")
+                city_val = (row.get("city") or "Delhi").strip() or "Delhi"
+                state_val = (row.get("state") or "Delhi").strip() or "Delhi"
+                gstin_val = (row.get("gstin") or "").strip() or None
+                tier_val = (row.get("tier") or "A").strip() or "A"
+                if tier_val not in {"A", "B", "C"}:
+                    raise ValueError(f"'tier' must be A, B, or C (got '{tier_val}').")
+                terms_val = (row.get("payment_terms") or "15_days").strip() or "15_days"
+                alias_val = (row.get("alias_names") or "").strip() or None
+
+                if existing:
+                    if not preview:
+                        existing.name = name
+                        existing.phone = phone
+                        existing.gstin = gstin_val
+                        existing.city = city_val
+                        existing.state = state_val
+                        existing.credit_limit = limit_val
+                        existing.tier = tier_val
+                        existing.payment_terms = terms_val
+                        if alias_val is not None:
+                            existing.alias_names = alias_val
+                    updated += 1
+                    if len(preview_rows) < 20:
+                        preview_rows.append({"row": idx, "code": code, "name": name, "action": "UPDATE"})
+                else:
+                    if not preview:
+                        cust = Customer(
+                            distributor_id=did,
+                            code=code,
+                            name=name,
+                            phone=phone,
+                            gstin=gstin_val,
+                            city=city_val,
+                            state=state_val,
+                            credit_limit=limit_val,
+                            outstanding_balance=bal_val,
+                            tier=tier_val,
+                            payment_terms=terms_val,
+                            alias_names=alias_val,
+                        )
+                        db.add(cust)
+                    imported += 1
+                    if len(preview_rows) < 20:
+                        preview_rows.append({"row": idx, "code": code, "name": name, "action": "INSERT"})
+            except Exception as e:
+                errors.append(f"Row {idx} ({code}): {str(e)}")
+                skipped += 1
+
+    mode = _finalize_csv_transaction(
+        db=db,
+        distributor_id=did,
+        actor_id=owner.id,
+        entity="Customers",
+        atomic=atomic,
+        preview=preview,
+        errors=errors,
+        imported=imported,
+        updated=updated,
+        skipped=skipped,
+    )
     return CSVImportResult(
         entity="Customers",
         total_rows=total,
@@ -297,6 +445,8 @@ async def import_customers_csv(
         updated_count=updated,
         skipped_count=skipped,
         preview=preview,
+        mode=mode,
+        rolled_back=False,
         preview_rows=preview_rows,
         errors=errors[:10],
     )
@@ -304,68 +454,135 @@ async def import_customers_csv(
 @router.post("/import/inventory", response_model=CSVImportResult)
 async def import_inventory_csv(
     file: UploadFile = File(...),
+    preview: bool = False,
+    upsert: bool = True,
+    atomic: bool = True,
     owner: User = Depends(require_roles("owner")),
     db: Session = Depends(get_db),
 ):
     did = owner.distributor_id
     reader = await _read_csv_upload(file)
-    errors = []
+    errors: List[str] = []
+    preview_rows: List[Dict[str, Any]] = []
     imported = 0
+    updated = 0
     skipped = 0
     total = 0
+    seen_pairs: set[tuple[str, str]] = set()
 
-    for idx, row in enumerate(reader, start=2):
-        total += 1
-        sku = (row.get("product_sku") or "").strip()
-        wh_code = (row.get("warehouse_code") or "").strip()
+    header_err = _validate_csv_headers(reader, {"product_sku", "warehouse_code", "on_hand"}, "Inventory")
+    if header_err:
+        errors.append(header_err)
+    else:
+        if not preview:
+            begin_immediate_write(db)
+        for idx, row in enumerate(reader, start=2):
+            total += 1
+            sku = (row.get("product_sku") or "").strip()
+            wh_code = (row.get("warehouse_code") or "").strip()
 
-        prod = db.query(Product).filter(Product.distributor_id == did, Product.sku == sku).first()
-        wh = db.query(Warehouse).filter(Warehouse.distributor_id == did, Warehouse.code == wh_code).first()
+            if not sku or not wh_code:
+                errors.append(f"Row {idx}: Missing mandatory product_sku or warehouse_code.")
+                skipped += 1
+                continue
 
-        if not prod:
-            errors.append(f"Row {idx}: Product with SKU '{sku}' not found.")
-            skipped += 1
-            continue
-        if not wh:
-            errors.append(f"Row {idx}: Warehouse with code '{wh_code}' not found.")
-            skipped += 1
-            continue
+            pair = (sku, wh_code)
+            if pair in seen_pairs:
+                errors.append(f"Row {idx}: Duplicate ({sku}, {wh_code}) entry inside uploaded CSV.")
+                skipped += 1
+                continue
+            seen_pairs.add(pair)
 
-        on_hand = int(row.get("on_hand", "0").strip() or "0")
-        damaged = int(row.get("damaged", "0").strip() or "0")
-        blocked = int(row.get("blocked", "0").strip() or "0")
+            prod = db.query(Product).filter(Product.distributor_id == did, Product.sku == sku).first()
+            wh = db.query(Warehouse).filter(Warehouse.distributor_id == did, Warehouse.code == wh_code).first()
 
-        inv = db.query(Inventory).filter(
-            Inventory.distributor_id == did,
-            Inventory.product_id == prod.id,
-            Inventory.warehouse_id == wh.id
-        ).first()
+            if not prod:
+                errors.append(f"Row {idx}: Product with SKU '{sku}' not found.")
+                skipped += 1
+                continue
+            if not wh:
+                errors.append(f"Row {idx}: Warehouse with code '{wh_code}' not found.")
+                skipped += 1
+                continue
 
-        if inv:
-            inv.on_hand = on_hand
-            inv.damaged = damaged
-            inv.blocked = blocked
-            inv.version += 1
-        else:
-            inv = Inventory(
-                distributor_id=did,
-                warehouse_id=wh.id,
-                product_id=prod.id,
-                on_hand=on_hand,
-                reserved=0,
-                damaged=damaged,
-                blocked=blocked
-            )
-            db.add(inv)
-        imported += 1
+            try:
+                on_hand = _parse_non_negative_int(row.get("on_hand"), "on_hand", default=0) or 0
+                damaged = _parse_non_negative_int(row.get("damaged"), "damaged", default=0) or 0
+                blocked = _parse_non_negative_int(row.get("blocked"), "blocked", default=0) or 0
 
-    db.commit()
+                inv = db.query(Inventory).filter(
+                    Inventory.distributor_id == did,
+                    Inventory.product_id == prod.id,
+                    Inventory.warehouse_id == wh.id
+                ).first()
+
+                if inv and not upsert:
+                    skipped += 1
+                    if len(preview_rows) < 20:
+                        preview_rows.append({"row": idx, "sku": sku, "warehouse_code": wh_code, "action": "SKIP_EXISTING"})
+                    continue
+
+                reserved = inv.reserved if inv else 0
+                validate_inventory_state(
+                    on_hand,
+                    reserved,
+                    damaged,
+                    blocked,
+                    require_cover_reserved=True,
+                    context=f"Row {idx} ({sku} @ {wh_code})",
+                )
+
+                if inv:
+                    if not preview:
+                        inv.on_hand = on_hand
+                        inv.damaged = damaged
+                        inv.blocked = blocked
+                        inv.version += 1
+                    updated += 1
+                    if len(preview_rows) < 20:
+                        preview_rows.append({"row": idx, "sku": sku, "warehouse_code": wh_code, "on_hand": on_hand, "action": "UPDATE"})
+                else:
+                    if not preview:
+                        inv = Inventory(
+                            distributor_id=did,
+                            warehouse_id=wh.id,
+                            product_id=prod.id,
+                            on_hand=on_hand,
+                            reserved=0,
+                            damaged=damaged,
+                            blocked=blocked
+                        )
+                        db.add(inv)
+                    imported += 1
+                    if len(preview_rows) < 20:
+                        preview_rows.append({"row": idx, "sku": sku, "warehouse_code": wh_code, "on_hand": on_hand, "action": "INSERT"})
+            except (ValueError, InventoryInvariantError) as exc:
+                errors.append(f"Row {idx} ({sku} @ {wh_code}): {str(exc)}")
+                skipped += 1
+
+    mode = _finalize_csv_transaction(
+        db=db,
+        distributor_id=did,
+        actor_id=owner.id,
+        entity="Inventory",
+        atomic=atomic,
+        preview=preview,
+        errors=errors,
+        imported=imported,
+        updated=updated,
+        skipped=skipped,
+    )
     return CSVImportResult(
         entity="Inventory",
         total_rows=total,
         imported_count=imported,
+        updated_count=updated,
         skipped_count=skipped,
-        errors=errors[:10]
+        preview=preview,
+        mode=mode,
+        rolled_back=False,
+        preview_rows=preview_rows,
+        errors=errors[:10],
     )
 
 # 3. Demo / Testing Helper Utilities (Explicitly guarded)

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from sqlalchemy import (
-    Column, Integer, String, Text, Boolean, Numeric, DateTime, ForeignKey, UniqueConstraint
+    Column, Integer, String, Text, Boolean, Numeric, DateTime, ForeignKey, UniqueConstraint, CheckConstraint
 )
 from sqlalchemy.orm import relationship
 from app.core.database import Base
@@ -131,6 +131,14 @@ class Inventory(Base):
     __tablename__ = "inventory"
     __table_args__ = (
         UniqueConstraint("warehouse_id", "product_id", name="uq_warehouse_product"),
+        CheckConstraint("on_hand >= 0", name="ck_inventory_on_hand_nonneg"),
+        CheckConstraint("reserved >= 0", name="ck_inventory_reserved_nonneg"),
+        CheckConstraint("damaged >= 0", name="ck_inventory_damaged_nonneg"),
+        CheckConstraint("blocked >= 0", name="ck_inventory_blocked_nonneg"),
+        CheckConstraint(
+            "on_hand >= damaged + blocked",
+            name="ck_inventory_damaged_blocked_within_on_hand",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
